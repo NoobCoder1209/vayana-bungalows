@@ -1,4 +1,16 @@
-name: Deploy to GitHub Pages
+name: Deploy to Cloudflare Pages
+
+# Builds the site (with fresh bookings from Google Sheets) and uploads dist/ to
+# the Cloudflare Pages project `vayana-bungalows` (live at vayanadimare.com).
+# The upload itself lives in scripts/deploy-pages.sh, shared with the
+# refresh-bookings.yml cron. GitHub Actions does the build (not Cloudflare)
+# because the build needs the GOOGLE_SHEETS_KEY secret that lives here.
+#
+# Secrets used:
+#   - CLOUDFLARE_API_TOKEN  — repo Secret; needs Account · Cloudflare Pages · Edit
+#     (the same token also deploys the Worker via deploy-worker.yml)
+#   - CLOUDFLARE_ACCOUNT_ID — repo Secret; the account that owns the project
+#   - GOOGLE_SHEETS_KEY     — repo Secret; read-only Sheets service account
 
 on:
   push:
@@ -7,18 +19,15 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   # Workflow-private group so a cron data-refresh in refresh-bookings.yml
-  # can never cancel a developer's in-flight code deploy. Pages itself
-  # serialises deployments to the github-pages environment.
+  # can never cancel a developer's in-flight code deploy.
   group: pages-deploy
   cancel-in-progress: true
 
 jobs:
-  build:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -57,21 +66,11 @@ jobs:
       - run: npm run build
         env:
           # Surfaced in booking.js as `?v=<run id>` on the bookings.json fetch
-          # URL so each deploy gets a fresh cache key at the Fastly edge.
+          # URL so each deploy gets a fresh cache key at the CDN edge.
           VITE_BUILD_ID: ${{ github.run_id }}
 
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
-
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
-        with:
-          path: dist
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
+      - name: Upload to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash scripts/deploy-pages.sh

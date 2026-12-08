@@ -20,12 +20,17 @@ workers_dev = true
 
 [vars]
 # Comma-separated origin allowlist used by CORS + redirect responses.
-# Add localhost:5173 for `vite dev` and the GitHub Pages origin for live.
-ALLOWED_ORIGINS = "https://noobcoder1209.github.io,http://localhost:5173,http://localhost:4173"
+# - vayanadimare.com (+ www) — the live custom domain on Cloudflare Pages
+# - vayana-bungalows.pages.dev — the Cloudflare Pages project's own URL
+# - noobcoder1209.github.io — the old GitHub Pages deploy; kept until the
+#   custom domain is live, then removed
+# - localhost:5173 / :4173 — `vite dev` / `vite preview`
+ALLOWED_ORIGINS = "https://vayanadimare.com,https://www.vayanadimare.com,https://vayana-bungalows.pages.dev,https://noobcoder1209.github.io,http://localhost:5173,http://localhost:4173"
 
 # Path of the public site under the origin (used for 303 redirect targets
-# on the no-JS path; GitHub Pages serves the site under /vayana-bungalows/).
-SITE_BASE = "/vayana-bungalows"
+# on the no-JS path). Empty: the site is served from the domain root.
+# (It was "/vayana-bungalows" on the old GitHub Pages sub-path.)
+SITE_BASE = ""
 
 # Tab name within GSHEETS_SHEET_ID holding the offers table (range A3:N8).
 # Same spreadsheet file as the Enquires tab — the service account already

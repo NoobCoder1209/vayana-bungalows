@@ -1,11 +1,12 @@
 name: Refresh bookings from Google Sheets
 
 # Pulls fresh booking data from the Google Sheet on a schedule (every 10 min),
-# rebuilds the static site with the new dates baked in, and deploys to GitHub
-# Pages directly. We don't commit bookings.json to main — it's generated at
-# deploy time and lives only in the deployed artifact. main stays clean of
-# bot commits, and we avoid the GITHUB_TOKEN-can't-trigger-other-workflows
-# problem of the commit-and-trigger pattern.
+# rebuilds the static site with the new dates baked in, and uploads it to
+# Cloudflare Pages (scripts/deploy-pages.sh, shared with deploy.yml). We don't
+# commit bookings.json to main — it's generated at deploy time and lives only
+# in the deployed build. main stays clean of bot commits, and we avoid the
+# GITHUB_TOKEN-can't-trigger-other-workflows problem of the commit-and-trigger
+# pattern.
 
 on:
   schedule:
@@ -21,21 +22,17 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Both workflows publish to the same Pages environment, but they share that
-# environment via Pages' own server-side serialisation, NOT via this
-# concurrency group. We use a workflow-private group so that a cron
-# cancellation only ever cancels another cron — never a developer's
-# in-flight code deploy. (Sharing 'pages' across both with
-# cancel-in-progress: true would let a 10-min cron tick kill a human push.)
+# Workflow-private group so that a cron cancellation only ever cancels
+# another cron — never a developer's in-flight code deploy in deploy.yml.
+# (Sharing one group across both with cancel-in-progress: true would let a
+# 10-min cron tick kill a human push.)
 concurrency:
   group: pages-refresh
   cancel-in-progress: true
 
 jobs:
-  build:
+  refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -64,24 +61,12 @@ jobs:
         if: ${{ inputs.dry_run != true }}
         env:
           # Surfaced in booking.js as `?v=<run id>` on the bookings.json fetch
-          # URL so each deploy gets a fresh cache key at the Fastly edge.
+          # URL so each deploy gets a fresh cache key at the CDN edge.
           VITE_BUILD_ID: ${{ github.run_id }}
 
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
+      - name: Upload to Cloudflare Pages
         if: ${{ inputs.dry_run != true }}
-
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
-        if: ${{ inputs.dry_run != true }}
-        with:
-          path: dist
-
-  deploy:
-    needs: build
-    if: ${{ inputs.dry_run != true }}
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash scripts/deploy-pages.sh

@@ -46,13 +46,18 @@ const DIST_DIR = join(REPO_ROOT, 'dist');
 // Compute the expected locale-prefixed URL for a page at `relPath`
 // inside dist/. Used by BOTH the boot-script assertion AND the
 // canonical/og:url/twitter:url assertion — extracting the derivation
-// keeps them in lockstep if the URL scheme ever changes (e.g., a
-// custom domain drops the /vayana-bungalows/ base).
+// keeps them in lockstep if the URL scheme ever changes. BASE mirrors
+// vite.config.js: the site is served from the domain root.
+const BASE = '/';
 function expectedUrlForRelPath(relPath) {
-  if (relPath === 'index.html') return '/vayana-bungalows/';
-  if (relPath === 'bg/index.html') return '/vayana-bungalows/bg/';
-  return `/vayana-bungalows/${relPath.replace(/\/?index\.html$/, '/')}`;
+  if (relPath === 'index.html') return BASE;
+  if (relPath === 'bg/index.html') return `${BASE}bg/`;
+  return `${BASE}${relPath.replace(/\/?index\.html$/, '/')}`;
 }
+
+// Path portion of a URL tag value: drops a leading scheme+host if present, so
+// the assertion holds whether the plugin emits site-relative or absolute URLs.
+const urlPath = (u) => u.replace(/^https?:\/\/[^/]+/, '');
 
 // Walk the tree of all source HTML pages for staleness comparison. We
 // include EVERY *.html file outside dist/ + node_modules/ + .git/ so
@@ -502,36 +507,35 @@ test('smoke: EN home meta description / og:description / twitter:description con
   }
 });
 
-test('smoke: canonical / og:url / twitter:url point at THIS page\'s own emit URL (exact suffix match)', () => {
+test('smoke: canonical / og:url / twitter:url point at THIS page\'s own emit URL (exact path match)', () => {
   for (const { relPath, doc } of pages) {
     const canonical = doc.querySelector('link[rel="canonical"]');
     const ogUrl = doc.querySelector('meta[property="og:url"]');
     const twitterUrl = doc.querySelector('meta[name="twitter:url"]');
     const expectedPath = expectedUrlForRelPath(relPath);
-    // .endsWith() ONLY — the previous .includes() fallback was too
-    // loose: for relPath='index.html' with expectedPath='/vayana-bungalows/',
-    // ANY URL containing that substring (including the BG mirror's
-    // '/vayana-bungalows/bg/') passed as valid. .endsWith() forces
-    // the URL to terminate at the expected path.
+    // EXACT path equality (origin stripped). A suffix check is vacuous now
+    // that the base is '/': every URL "ends with '/'", so the BG mirror's
+    // '/bg/' would wrongly pass for the EN home. Equality forces each page
+    // to point at precisely its own emit URL.
     if (canonical) {
       const href = canonical.getAttribute('href') || '';
-      assert.ok(
-        href.endsWith(expectedPath),
-        `${relPath}: canonical "${href}" should end with "${expectedPath}"`,
+      assert.equal(
+        urlPath(href), expectedPath,
+        `${relPath}: canonical "${href}" should point at "${expectedPath}"`,
       );
     }
     if (ogUrl) {
       const content = ogUrl.getAttribute('content') || '';
-      assert.ok(
-        content.endsWith(expectedPath),
-        `${relPath}: og:url "${content}" should end with "${expectedPath}"`,
+      assert.equal(
+        urlPath(content), expectedPath,
+        `${relPath}: og:url "${content}" should point at "${expectedPath}"`,
       );
     }
     if (twitterUrl) {
       const content = twitterUrl.getAttribute('content') || '';
-      assert.ok(
-        content.endsWith(expectedPath),
-        `${relPath}: twitter:url "${content}" should end with "${expectedPath}"`,
+      assert.equal(
+        urlPath(content), expectedPath,
+        `${relPath}: twitter:url "${content}" should point at "${expectedPath}"`,
       );
     }
   }
@@ -688,8 +692,8 @@ test('smoke: dist/robots.txt exists, disallows enquiry, advertises the sitemap',
   assert.ok(existsSync(p), 'dist/robots.txt must exist');
   const txt = readFileSync(p, 'utf8');
   assert.match(txt, /^User-agent: \*/m);
-  assert.match(txt, /^Disallow: \/vayana-bungalows\/enquiries\/$/m, 'disallows enquiry path');
-  assert.match(txt, /^Sitemap: https:\/\/noobcoder1209\.github\.io\/vayana-bungalows\/sitemap\.xml$/m);
+  assert.match(txt, /^Disallow: \/enquiries\/$/m, 'disallows enquiry path');
+  assert.match(txt, /^Sitemap: https:\/\/vayanadimare\.com\/sitemap\.xml$/m);
 });
 
 test('smoke: the enquiry form + thanks page carry robots noindex (EN + BG)', () => {

@@ -82,21 +82,17 @@ export function redirectResponse(path, request, env, locale) {
   // user's reload of the thanks page doesn't resubmit the form.
   //
   // Normalize env.SITE_BASE by trimming a trailing slash before
-  // concatenation. Deployed config uses `/vayana-bungalows` (no
-  // trailing slash), but an operator typo of `/vayana-bungalows/`
-  // would otherwise emit `.../vayana-bungalows//bg/enquiries/thanks/`
-  // (double-slash between base and localePrefix). HTTP normalization
-  // may or may not fix this depending on server; a CDN treating
-  // `/x/` and `/x//` as different paths would break analytics.
-  // Cheap defense against a config typo.
+  // concatenation. Deployed config is "" (site at the domain root), but an
+  // operator typo of "/" or "/sub/" would otherwise emit a double slash
+  // between base and localePrefix. HTTP normalization may or may not fix
+  // this depending on server; a CDN treating `/x/` and `/x//` as different
+  // paths would break analytics. Cheap defense against a config typo.
   const rawBase = env.SITE_BASE || '';
   const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
   // Fallback origin — used when the request had no Origin header (e.g.
-  // a classic non-CORS form POST from no-JS users). The hardcoded value
-  // here pins this Worker to the current GitHub Pages hostname; CHANGE
-  // WHEN CUSTOM DOMAIN LANDS (and add the new origin to ALLOWED_ORIGINS
-  // in wrangler.toml at the same time).
-  const origin = pickOrigin(request, env) || 'https://noobcoder1209.github.io';
+  // a classic non-CORS form POST from no-JS users). Pinned to the live
+  // custom domain; keep in sync with ALLOWED_ORIGINS in wrangler.toml.
+  const origin = pickOrigin(request, env) || 'https://vayanadimare.com';
   // Locale prefix (Task #167): for a non-default emit-locale, insert
   // `/<locale>` between base and the path so a BG user's no-JS submit
   // lands on /bg/enquiries/... — matching the mirror page they came
