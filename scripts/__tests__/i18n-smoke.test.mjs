@@ -727,19 +727,36 @@ test('smoke: dist/404.html is a noindex, canonical-free not-found page with root
   assert.ok(doc.querySelector('[lang="bg"]'), '404 page carries a lang="bg" section');
 });
 
-test('smoke: dist/_headers caches hashed assets immutably but not bookings.json', () => {
+test('smoke: dist/_headers caches hashed assets immutably, revalidates bookings.json, noindexes *.pages.dev', () => {
   const p = join(DIST_DIR, '_headers');
   assert.ok(existsSync(p), 'dist/_headers must exist (copied from public/_headers)');
   const lines = readFileSync(p, 'utf8').split('\n').map((l) => l.trimEnd()).filter((l) => l && !l.startsWith('#'));
-  const assetsIdx = lines.indexOf('/assets/*');
-  const dataIdx = lines.indexOf('/assets/data/*');
-  assert.ok(assetsIdx >= 0, '/assets/* rule present');
-  assert.equal(lines[assetsIdx + 1].trim(), 'Cache-Control: public, max-age=31536000, immutable');
-  // The data rule must come AFTER /assets/* (a detach only removes headers
-  // added by earlier rules) and must detach Cache-Control rather than set a
-  // second one (Pages comma-joins duplicates, which would keep "immutable").
-  assert.ok(dataIdx > assetsIdx, '/assets/data/* rule must follow /assets/*');
-  assert.equal(lines[dataIdx + 1].trim(), '! Cache-Control');
+  // Header lines belonging to the rule whose URL pattern is `pattern`.
+  const ruleHeaders = (pattern) => {
+    const i = lines.indexOf(pattern);
+    assert.ok(i >= 0, `${pattern} rule present`);
+    const out = [];
+    for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j++) out.push(lines[j].trim());
+    return { index: i, headers: out };
+  };
+  const assets = ruleHeaders('/assets/*');
+  assert.deepEqual(assets.headers, ['Cache-Control: public, max-age=31536000, immutable']);
+  // bookings.json lives under /assets/data/. The rule must come AFTER /assets/*
+  // (a detach only removes headers added by earlier rules), detach the
+  // immutable value, and then SET a revalidating policy — a bare detach would
+  // leave no Cache-Control at all, since /assets/* already replaced Pages'
+  // default.
+  const data = ruleHeaders('/assets/data/*');
+  assert.ok(data.index > assets.index, '/assets/data/* rule must follow /assets/*');
+  assert.equal(data.headers[0], '! Cache-Control', 'detach comes first');
+  const dataCc = data.headers.filter((h) => /^Cache-Control:/i.test(h));
+  assert.equal(dataCc.length, 1, 'bookings.json rule sets exactly one Cache-Control after detaching');
+  assert.match(dataCc[0], /max-age=0/);
+  assert.doesNotMatch(dataCc[0], /immutable/);
+  // The *.pages.dev copy (project + preview hosts) must not be indexed.
+  for (const host of ['https://:project.pages.dev/*', 'https://:version.:project.pages.dev/*']) {
+    assert.deepEqual(ruleHeaders(host).headers, ['X-Robots-Tag: noindex'], `${host} → noindex`);
+  }
 });
 
 test('smoke: the enquiry form + thanks page carry robots noindex (EN + BG)', () => {

@@ -8,9 +8,21 @@
   Cache-Control: public, max-age=31536000, immutable
 
 # /assets/data/bookings.json is NOT hashed: the bookings cron rewrites it in
-# place every refresh. Detach the rule above so it keeps Pages' default
-# (revalidate every time). Detaching instead of setting a second
-# Cache-Control matters: Pages joins duplicate headers with a comma, which
-# would leave "immutable" on the file. Must stay below the /assets/* rule.
+# place every refresh. The /assets/* rule above REPLACES Pages' default
+# Cache-Control, and a bare detach would leave no Cache-Control at all — so
+# detach and then set the revalidate-every-time policy explicitly. (Setting a
+# second Cache-Control without detaching is wrong too: Pages comma-joins
+# duplicate headers, which would keep "immutable".) Must stay below /assets/*.
 /assets/data/*
   ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+# The *.pages.dev address serves the same site as vayanadimare.com. Keep it out
+# of search results so only the custom domain is indexed (canonical tags
+# already point there). :project also covers a suffixed project subdomain;
+# the second rule covers per-deploy preview URLs.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex
+
+https://:version.:project.pages.dev/*
+  X-Robots-Tag: noindex

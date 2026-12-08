@@ -43,6 +43,10 @@ jobs:
           # 24.x — Node 20 is EOL and unpatched for CVE-2026-111497 (Brotli).
           node-version: 24
           cache: npm
+          # Root deps for the build + worker deps for the pinned wrangler.
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
 
       - run: npm ci
 
@@ -69,6 +73,10 @@ jobs:
         # on main meanwhile, deploy.yml is publishing that one — uploading our
         # older build afterwards would roll the live site back until the next
         # refresh. Skip; the newer deploy already carries fresh bookings.
+        # Narrows the race rather than closing it: a commit landing after this
+        # check but before our upload finishes isn't caught, but deploy.yml's
+        # own build takes longer than our upload, so its deploy still lands
+        # last. Also skips a manual dispatch run from a non-main branch.
         id: fresh
         if: ${{ inputs.dry_run != true }}
         run: |
@@ -79,6 +87,10 @@ jobs:
             echo "stale=true" >> "$GITHUB_OUTPUT"
             echo "::notice::main moved during this run — skipping upload; the newer commit's deploy publishes the site"
           fi
+
+      - name: Install pinned wrangler (worker lockfile)
+        if: ${{ inputs.dry_run != true && steps.fresh.outputs.stale == 'false' }}
+        run: npm ci --prefix worker
 
       - name: Upload to Cloudflare Pages
         if: ${{ inputs.dry_run != true && steps.fresh.outputs.stale == 'false' }}

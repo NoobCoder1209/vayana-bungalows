@@ -58,7 +58,12 @@ domain root). `.github/workflows/deploy.yml` fetches bookings, builds, and
 uploads `dist/` via `scripts/deploy-pages.sh`; `refresh-bookings.yml` does the
 same every ~10 minutes so availability stays fresh. Both need the repo secrets
 `CLOUDFLARE_API_TOKEN` (with Account · Cloudflare Pages · Edit) and
-`CLOUDFLARE_ACCOUNT_ID`. The Cloudflare Worker at `worker/` deploys via
+`CLOUDFLARE_ACCOUNT_ID`, and install wrangler from `worker/package-lock.json`
+(`npm ci --prefix worker`) so the token-holding tool is lockfile-pinned.
+`deploy.yml` only runs on `main`. `public/_headers` sets long-lived caching for
+the hashed `/assets/*` files (not `bookings.json`) and keeps `*.pages.dev` out
+of search results; `public/404.html` is the not-found page. The Cloudflare
+Worker at `worker/` deploys via
 `.github/workflows/deploy-worker.yml` when `worker/**` changes.
 
 ### Google Sheet schema (worker prerequisite)

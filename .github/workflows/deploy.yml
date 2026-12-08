@@ -28,6 +28,11 @@ concurrency:
 
 jobs:
   deploy:
+    # Production deploys only from main. workflow_dispatch can be run from any
+    # branch in the Actions tab, and deploy-pages.sh always uploads with
+    # --branch=main (a production deploy) — without this guard a dispatch from
+    # a feature branch would publish unmerged code to the live site.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -37,6 +42,10 @@ jobs:
           # 24.x — Node 20 is EOL and unpatched for CVE-2026-111497 (Brotli).
           node-version: 24
           cache: npm
+          # Root deps for the build + worker deps for the pinned wrangler.
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
 
       - run: npm ci
 
@@ -68,6 +77,12 @@ jobs:
           # Surfaced in booking.js as `?v=<run id>` on the bookings.json fetch
           # URL so each deploy gets a fresh cache key at the CDN edge.
           VITE_BUILD_ID: ${{ github.run_id }}
+
+      - name: Install pinned wrangler (worker lockfile)
+        # deploy-pages.sh runs worker/node_modules/.bin/wrangler, so the tool
+        # holding the Cloudflare token comes from a lockfile with integrity
+        # hashes instead of a fresh npm resolve on every run.
+        run: npm ci --prefix worker
 
       - name: Upload to Cloudflare Pages
         env:
