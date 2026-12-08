@@ -306,3 +306,36 @@ test('redirectResponse: SITE_BASE without trailing slash (canonical form) unchan
   );
 });
 
+
+// ── Production config: site served from the domain root ──────────────────
+// Read ALLOWED_ORIGINS + SITE_BASE straight from wrangler.toml so these
+// tests track what actually deploys (SITE_BASE "" since the move to
+// Cloudflare Pages at vayanadimare.com).
+import { readFileSync } from 'node:fs';
+const TOML = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+const tomlVar = (name) => {
+  const m = TOML.match(new RegExp(`^${name}\\s*=\\s*"([^"]*)"`, 'm'));
+  assert.ok(m, `${name} must be set in wrangler.toml [vars]`);
+  return m[1];
+};
+const PROD_ENV = {
+  ALLOWED_ORIGINS: tomlVar('ALLOWED_ORIGINS'),
+  SITE_BASE: tomlVar('SITE_BASE'),
+};
+
+test('redirectResponse (prod config): allowed origin + root SITE_BASE → no base segment', async () => {
+  const en = redirectResponse('/enquiries/thanks/', makeReq('https://vayanadimare.com'), PROD_ENV, 'en');
+  assert.equal(await locationOf(en), 'https://vayanadimare.com/enquiries/thanks/');
+  const bg = redirectResponse('/enquiries/thanks/', makeReq('https://vayanadimare.com'), PROD_ENV, 'bg');
+  assert.equal(await locationOf(bg), 'https://vayanadimare.com/bg/enquiries/thanks/');
+});
+
+test('redirectResponse (prod config): no Origin header falls back to https://vayanadimare.com', async () => {
+  const res = redirectResponse('/enquiries/thanks/', makeReq(null), PROD_ENV, 'en');
+  assert.equal(await locationOf(res), 'https://vayanadimare.com/enquiries/thanks/');
+});
+
+test('redirectResponse (prod config): disallowed origin is not echoed — falls back to the custom domain', async () => {
+  const res = redirectResponse('/enquiries/thanks/', makeReq('https://evil.example'), PROD_ENV, 'en');
+  assert.equal(await locationOf(res), 'https://vayanadimare.com/enquiries/thanks/');
+});

@@ -6,8 +6,8 @@ name: CI
 #   3. build breakage on either EN or BG output
 #
 # Deliberately independent from deploy.yml (which only runs on push to main
-# and does the pages deploy) so a PR from a fork still gets the full check
-# suite without needing pages-write permissions.
+# and does the Cloudflare Pages upload) so a PR from a fork still gets the full
+# check suite without needing the Cloudflare deploy secrets.
 
 on:
   push:

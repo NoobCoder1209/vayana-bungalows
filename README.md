@@ -34,7 +34,7 @@ for `npm install` and the Google Fonts loaded by `index.html`.
 ```bash
 npm run dev            # Vite dev server + HMR
 npm run build          # production build → dist/
-npm run preview        # serve dist/ locally (respects /vayana-bungalows/ base)
+npm run preview        # serve dist/ locally (same root base as production)
 npm test               # run all node:test suites (i18n plugin, lang.js, worker)
 npm run i18n:lint      # verify all data-i18n markers have keys + no orphans
 ```
@@ -52,8 +52,18 @@ npm run i18n:lint      # verify all data-i18n markers have keys + no orphans
 
 ## Deployment
 
-The static site auto-deploys on push to `main` (GitHub Pages, base path
-`/vayana-bungalows/`). The Cloudflare Worker at `worker/` deploys via
+The static site auto-deploys on push to `main` to **Cloudflare Pages**
+(project `vayana-bungalows`, live at https://vayanadimare.com/, served from the
+domain root). `.github/workflows/deploy.yml` fetches bookings, builds, and
+uploads `dist/` via `scripts/deploy-pages.sh`; `refresh-bookings.yml` does the
+same every ~10 minutes so availability stays fresh. Both need the repo secrets
+`CLOUDFLARE_API_TOKEN` (with Account · Cloudflare Pages · Edit) and
+`CLOUDFLARE_ACCOUNT_ID`, and install wrangler from `worker/package-lock.json`
+(`npm ci --prefix worker`) so the token-holding tool is lockfile-pinned.
+`deploy.yml` only runs on `main`. `public/_headers` sets long-lived caching for
+the hashed `/assets/*` files (not `bookings.json`) and keeps `*.pages.dev` out
+of search results; `public/404.html` is the not-found page. The Cloudflare
+Worker at `worker/` deploys via
 `.github/workflows/deploy-worker.yml` when `worker/**` changes.
 
 ### Google Sheet schema (worker prerequisite)
@@ -220,7 +230,7 @@ locale-discovery, currently bg before en, but the runtime parses the
 JSON so key order doesn't matter). A representative emit looks like:
 
 ```html
-<script data-locale="en" data-lang-urls="{&quot;bg&quot;:&quot;/vayana-bungalows/bg/&quot;,&quot;en&quot;:&quot;/vayana-bungalows/&quot;}">…</script>
+<script data-locale="en" data-lang-urls="{&quot;bg&quot;:&quot;/bg/&quot;,&quot;en&quot;:&quot;/&quot;}">…</script>
 ```
 
 Adding a new locale needs no code change in the boot script — the

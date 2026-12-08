@@ -46,13 +46,23 @@ const DIST_DIR = join(REPO_ROOT, 'dist');
 // Compute the expected locale-prefixed URL for a page at `relPath`
 // inside dist/. Used by BOTH the boot-script assertion AND the
 // canonical/og:url/twitter:url assertion — extracting the derivation
-// keeps them in lockstep if the URL scheme ever changes (e.g., a
-// custom domain drops the /vayana-bungalows/ base).
+// keeps them in lockstep if the URL scheme ever changes. BASE and ORIGIN
+// mirror vite.config.js: the site is served from the domain root.
+const BASE = '/';
+const ORIGIN = 'https://vayanadimare.com';
 function expectedUrlForRelPath(relPath) {
-  if (relPath === 'index.html') return '/vayana-bungalows/';
-  if (relPath === 'bg/index.html') return '/vayana-bungalows/bg/';
-  return `/vayana-bungalows/${relPath.replace(/\/?index\.html$/, '/')}`;
+  if (relPath === 'index.html') return BASE;
+  if (relPath === 'bg/index.html') return `${BASE}bg/`;
+  return `${BASE}${relPath.replace(/\/?index\.html$/, '/')}`;
 }
+
+// Fully-qualified form, for the SEO tags the build emits absolute
+// (canonical, og:url, twitter:url, hreflang). Navigation URLs stay relative.
+const expectedAbsUrlForRelPath = (relPath) => `${ORIGIN}${expectedUrlForRelPath(relPath)}`;
+
+// Standalone not-found page (public/404.html → dist/404.html), excluded from
+// the per-page invariants in collectPages and checked by its own test.
+const NOT_FOUND_PAGE = '404.html';
 
 // Walk the tree of all source HTML pages for staleness comparison. We
 // include EVERY *.html file outside dist/ + node_modules/ + .git/ so
@@ -182,6 +192,11 @@ function collectPages(root) {
         // compares against '/'-separated URL templates, so on Windows the
         // native '\' separator must be translated here once.
         const relPath = relative(root, full).split(sep).join('/');
+        // dist/404.html is the standalone, bilingual Cloudflare Pages
+        // not-found page copied from public/ — not a plugin-built page, so it
+        // has no hreflang / lang pill / boot script / canonical by design. It
+        // has its own test below instead of the per-page invariants.
+        if (relPath === NOT_FOUND_PAGE) continue;
         const html = readFileSync(full, 'utf8');
         out.push({ relPath, html, doc: parse(html, { comment: true }) });
       }
@@ -308,14 +323,15 @@ test('smoke: every page has hreflang alternates for en + bg + x-default (unique,
     // the fallback — full SEO regression, previously invisible.
     // For any page at relPath, the x-default URL is the EN URL for
     // that relPath's sub-path (strip the leading `bg/` if present).
+    // EXACT, fully-qualified equality: Google requires absolute hreflang,
+    // and with a '/' base a suffix check would pass for any home URL.
     const enRelPath = relPath.startsWith('bg/') ? relPath.slice(3) : relPath;
-    const expectedDefaultUrl = expectedUrlForRelPath(enRelPath);
+    const expectedDefaultUrl = expectedAbsUrlForRelPath(enRelPath);
     const xDefault = alternates.find((a) => a.getAttribute('hreflang') === 'x-default');
     assert.ok(xDefault, `${relPath}: x-default alternate must exist`);
-    const xDefaultHref = xDefault.getAttribute('href') || '';
-    assert.ok(
-      xDefaultHref.endsWith(expectedDefaultUrl),
-      `${relPath}: x-default href "${xDefaultHref}" should end with "${expectedDefaultUrl}" (default-locale URL, NOT the mirror)`,
+    assert.equal(
+      xDefault.getAttribute('href') || '', expectedDefaultUrl,
+      `${relPath}: x-default href should be "${expectedDefaultUrl}" (default-locale URL, NOT the mirror)`,
     );
 
     // Symmetric: assert en+bg alternate hrefs match their locale's URL
@@ -323,15 +339,15 @@ test('smoke: every page has hreflang alternates for en + bg + x-default (unique,
     // bg hrefs point at each other's URLs.
     const enAlt = alternates.find((a) => a.getAttribute('hreflang') === 'en');
     const bgAlt = alternates.find((a) => a.getAttribute('hreflang') === 'bg');
-    const expectedEnUrl = expectedUrlForRelPath(enRelPath);
-    const expectedBgUrl = expectedUrlForRelPath(`bg/${enRelPath}`);
-    assert.ok(
-      (enAlt.getAttribute('href') || '').endsWith(expectedEnUrl),
-      `${relPath}: hreflang="en" href should end with "${expectedEnUrl}"`,
+    const expectedEnUrl = expectedAbsUrlForRelPath(enRelPath);
+    const expectedBgUrl = expectedAbsUrlForRelPath(`bg/${enRelPath}`);
+    assert.equal(
+      enAlt.getAttribute('href') || '', expectedEnUrl,
+      `${relPath}: hreflang="en" href should be "${expectedEnUrl}"`,
     );
-    assert.ok(
-      (bgAlt.getAttribute('href') || '').endsWith(expectedBgUrl),
-      `${relPath}: hreflang="bg" href should end with "${expectedBgUrl}"`,
+    assert.equal(
+      bgAlt.getAttribute('href') || '', expectedBgUrl,
+      `${relPath}: hreflang="bg" href should be "${expectedBgUrl}"`,
     );
   }
 });
@@ -502,36 +518,34 @@ test('smoke: EN home meta description / og:description / twitter:description con
   }
 });
 
-test('smoke: canonical / og:url / twitter:url point at THIS page\'s own emit URL (exact suffix match)', () => {
+test('smoke: canonical / og:url / twitter:url are THIS page\'s own absolute URL (exact match)', () => {
   for (const { relPath, doc } of pages) {
     const canonical = doc.querySelector('link[rel="canonical"]');
     const ogUrl = doc.querySelector('meta[property="og:url"]');
     const twitterUrl = doc.querySelector('meta[name="twitter:url"]');
-    const expectedPath = expectedUrlForRelPath(relPath);
-    // .endsWith() ONLY — the previous .includes() fallback was too
-    // loose: for relPath='index.html' with expectedPath='/vayana-bungalows/',
-    // ANY URL containing that substring (including the BG mirror's
-    // '/vayana-bungalows/bg/') passed as valid. .endsWith() forces
-    // the URL to terminate at the expected path.
-    if (canonical) {
-      const href = canonical.getAttribute('href') || '';
-      assert.ok(
-        href.endsWith(expectedPath),
-        `${relPath}: canonical "${href}" should end with "${expectedPath}"`,
-      );
-    }
+    const expected = expectedAbsUrlForRelPath(relPath);
+    // EXACT, fully-qualified equality. A suffix check is vacuous with a '/'
+    // base (every URL "ends with '/'"), and a path-only check can't tell a
+    // relative canonical — which would let the *.pages.dev copy claim to be
+    // canonical — from the correct absolute one. Every page ships a
+    // canonical, so its absence is a failure, not a skip. og:url is absent
+    // by design on the noindex thanks pages (no OG block), and no page
+    // carries twitter:url, so those two are checked only when present.
+    assert.ok(canonical, `${relPath}: missing <link rel="canonical">`);
+    assert.equal(
+      canonical.getAttribute('href') || '', expected,
+      `${relPath}: canonical should be "${expected}"`,
+    );
     if (ogUrl) {
-      const content = ogUrl.getAttribute('content') || '';
-      assert.ok(
-        content.endsWith(expectedPath),
-        `${relPath}: og:url "${content}" should end with "${expectedPath}"`,
+      assert.equal(
+        ogUrl.getAttribute('content') || '', expected,
+        `${relPath}: og:url should be "${expected}"`,
       );
     }
     if (twitterUrl) {
-      const content = twitterUrl.getAttribute('content') || '';
-      assert.ok(
-        content.endsWith(expectedPath),
-        `${relPath}: twitter:url "${content}" should end with "${expectedPath}"`,
+      assert.equal(
+        twitterUrl.getAttribute('content') || '', expected,
+        `${relPath}: twitter:url should be "${expected}"`,
       );
     }
   }
@@ -688,8 +702,61 @@ test('smoke: dist/robots.txt exists, disallows enquiry, advertises the sitemap',
   assert.ok(existsSync(p), 'dist/robots.txt must exist');
   const txt = readFileSync(p, 'utf8');
   assert.match(txt, /^User-agent: \*/m);
-  assert.match(txt, /^Disallow: \/vayana-bungalows\/enquiries\/$/m, 'disallows enquiry path');
-  assert.match(txt, /^Sitemap: https:\/\/noobcoder1209\.github\.io\/vayana-bungalows\/sitemap\.xml$/m);
+  assert.match(txt, /^Disallow: \/enquiries\/$/m, 'disallows enquiry path');
+  assert.match(txt, /^Sitemap: https:\/\/vayanadimare\.com\/sitemap\.xml$/m);
+});
+
+test('smoke: dist/404.html is a noindex, canonical-free not-found page with root-absolute links (EN + BG)', () => {
+  // Cloudflare Pages serves the nearest 404.html with HTTP 404; without one it
+  // falls back to the home page with a 200 (a soft 404).
+  const p = join(DIST_DIR, NOT_FOUND_PAGE);
+  assert.ok(existsSync(p), 'dist/404.html must exist (copied from public/404.html)');
+  const doc = parse(readFileSync(p, 'utf8'));
+  assert.equal(
+    doc.querySelector('meta[name="robots"]')?.getAttribute('content'), 'noindex',
+    '404 page must be noindex',
+  );
+  assert.equal(doc.querySelector('link[rel="canonical"]'), null, '404 page must not declare a canonical');
+  // Served at arbitrary depths (/x/y/z), so every link must be root-absolute.
+  const hrefs = doc.querySelectorAll('a[href]').map((a) => a.getAttribute('href'));
+  assert.ok(hrefs.length > 0, '404 page should link somewhere');
+  for (const h of hrefs) assert.match(h, /^\//, `404 link "${h}" must be root-absolute`);
+  // Both locales are offered: an EN home link and the BG mirror.
+  assert.ok(hrefs.includes('/'), '404 page links the EN home');
+  assert.ok(hrefs.includes('/bg/'), '404 page links the BG home');
+  assert.ok(doc.querySelector('[lang="bg"]'), '404 page carries a lang="bg" section');
+});
+
+test('smoke: dist/_headers caches hashed assets immutably, revalidates bookings.json, noindexes *.pages.dev', () => {
+  const p = join(DIST_DIR, '_headers');
+  assert.ok(existsSync(p), 'dist/_headers must exist (copied from public/_headers)');
+  const lines = readFileSync(p, 'utf8').split('\n').map((l) => l.trimEnd()).filter((l) => l && !l.startsWith('#'));
+  // Header lines belonging to the rule whose URL pattern is `pattern`.
+  const ruleHeaders = (pattern) => {
+    const i = lines.indexOf(pattern);
+    assert.ok(i >= 0, `${pattern} rule present`);
+    const out = [];
+    for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j++) out.push(lines[j].trim());
+    return { index: i, headers: out };
+  };
+  const assets = ruleHeaders('/assets/*');
+  assert.deepEqual(assets.headers, ['Cache-Control: public, max-age=31536000, immutable']);
+  // bookings.json lives under /assets/data/. The rule must come AFTER /assets/*
+  // (a detach only removes headers added by earlier rules), detach the
+  // immutable value, and then SET a revalidating policy — a bare detach would
+  // leave no Cache-Control at all, since /assets/* already replaced Pages'
+  // default.
+  const data = ruleHeaders('/assets/data/*');
+  assert.ok(data.index > assets.index, '/assets/data/* rule must follow /assets/*');
+  assert.equal(data.headers[0], '! Cache-Control', 'detach comes first');
+  const dataCc = data.headers.filter((h) => /^Cache-Control:/i.test(h));
+  assert.equal(dataCc.length, 1, 'bookings.json rule sets exactly one Cache-Control after detaching');
+  assert.match(dataCc[0], /max-age=0/);
+  assert.doesNotMatch(dataCc[0], /immutable/);
+  // The *.pages.dev copy (project + preview hosts) must not be indexed.
+  for (const host of ['https://:project.pages.dev/*', 'https://:version.:project.pages.dev/*']) {
+    assert.deepEqual(ruleHeaders(host).headers, ['X-Robots-Tag: noindex'], `${host} → noindex`);
+  }
 });
 
 test('smoke: the enquiry form + thanks page carry robots noindex (EN + BG)', () => {

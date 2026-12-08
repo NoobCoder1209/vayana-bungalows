@@ -1,6 +1,6 @@
 # Site Map — Vayana Bungalows
 
-A bird's-eye view of every page on the [Vayana Bungalows site](https://noobcoder1209.github.io/vayana-bungalows/) and how they connect.
+A bird's-eye view of every page on the [Vayana Bungalows site](https://vayanadimare.com/) and how they connect.
 
 > **Status:** All 12 pages below are **built** and live, including the footer policy pages (privacy, terms, cancellation).
 
@@ -146,7 +146,7 @@ Linked from the footer policies column on every page; all built and live:
 
 ## Multi-page build
 
-This is a Vite multi-page app — every entry in `vite.config.js`'s `rollupOptions.input` emits its own `index.html` under the matching folder. On GitHub Pages the site is served from `/vayana-bungalows/`, so Vite's `base` is set to that subpath at build time (and `/` in dev).
+This is a Vite multi-page app — every entry in `vite.config.js`'s `rollupOptions.input` emits its own `index.html` under the matching folder. The site is served from the domain root on Cloudflare Pages, so Vite's `base` is `/` in both production and dev.
 
 ```
 vite.config.js inputs

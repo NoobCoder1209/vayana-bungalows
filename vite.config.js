@@ -4,20 +4,20 @@ import { i18nPlugin } from './scripts/i18n-plugin.js';
 import { sitemapPlugin } from './scripts/sitemap-plugin.js';
 import { imageOptimizePlugin } from './scripts/image-optimize-plugin.js';
 
-// The GitHub Pages sub-path — the site is served from
-// noobcoder1209.github.io/vayana-bungalows/, so every asset URL needs
-// this prefix in prod. Hoisted to a variable so the i18n plugin and
-// build config share the exact same value; a mismatch here would emit
-// mixed-prefix URLs across the two locales.
-const BASE = '/vayana-bungalows/';
+// The site's URL base path. The site is served from the domain root on
+// Cloudflare Pages (https://vayanadimare.com/), so this is '/'. (It was
+// '/vayana-bungalows/' while the site lived on the GitHub Pages sub-path.)
+// Hoisted to a variable so the i18n plugin and build config share the exact
+// same value; a mismatch here would emit mixed-prefix URLs across the two
+// locales.
+const BASE = '/';
 
 // The absolute deployment origin (scheme + host, NO trailing slash). Combined
-// with BASE it forms the full public URL prefix
-// (https://noobcoder1209.github.io/vayana-bungalows/). Centralised here as the
-// single source of truth: canonical/og:url tags in the page HTML use this same
-// origin, and the sitemap generator needs absolute URLs. If a custom domain
-// ever ships, changing this one line (and BASE) moves every generated URL.
-const ORIGIN = 'https://noobcoder1209.github.io';
+// with BASE it forms the full public URL prefix (https://vayanadimare.com/).
+// Centralised here as the single source of truth: canonical/og:url tags in the
+// page HTML use this same origin, and the sitemap generator needs absolute
+// URLs. Changing this one line (and BASE) moves every generated URL.
+const ORIGIN = 'https://vayanadimare.com';
 
 // LodgingBusiness JSON-LD ("business card") data — schema.org structured data
 // the i18n plugin injects into the home + contacts pages so Google can build a
@@ -44,8 +44,8 @@ const BUSINESS = {
   // Several real photos help Google pick one for rich results. Stable public/
   // URLs only (assets/img files get content-hashed names at build).
   image: [
-    `${ORIGIN}/vayana-bungalows/og-home.jpg`,
-    `${ORIGIN}/vayana-bungalows/og-stay.jpg`,
+    `${ORIGIN}${BASE}og-home.jpg`,
+    `${ORIGIN}${BASE}og-stay.jpg`,
   ],
   sameAs: [
     'https://www.facebook.com/profile.php?id=61573811610794',
@@ -153,16 +153,16 @@ const i18nContext = {
   },
 };
 
-// On GitHub Pages the site is served from /vayana-bungalows/, so we set the
-// base to that subpath when building for production. In dev (npm run dev) it
-// stays at /, so localhost works without prefixing every URL.
+// Production builds use BASE; dev (npm run dev) always uses '/'. Since the move
+// to the domain root BASE is also '/', so the two agree — the split is kept so a
+// future sub-path deploy only has to change BASE.
 //
 // `command` alone can't tell dev from preview (Vite runs *both* with
 // command='serve'), so we key off `mode` instead: dev defaults to
 // 'development', while `vite preview` resolves config with mode='production'
 // — exactly like `vite build`. That makes `npm run preview` mount the dist/
-// under /vayana-bungalows/ (matching the deployed site), so the language
-// pill's /bg/ mirrors resolve instead of falling through to an EN index.
+// under BASE (matching the deployed site), so the language pill's /bg/
+// mirrors resolve instead of falling through to an EN index.
 export default defineConfig(({ command, mode }) => ({
   root: '.',
   base: mode === 'development' ? '/' : BASE,

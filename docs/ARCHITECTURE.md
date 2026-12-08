@@ -13,7 +13,7 @@ Vayana Bungalows is a **boutique-resort marketing site** with a booking-enquiry
 flow. There is **no database and no backend server** in the traditional sense:
 
 - The **website** is static files (HTML/CSS/vanilla JS) built by Vite and hosted
-  on **GitHub Pages**.
+  on **Cloudflare Pages** at vayanadimare.com.
 - A single **Cloudflare Worker** handles the three dynamic things: taking enquiry
   submissions, serving special offers, and pricing a stay.
 - **Google Sheets is the "database."** The resort owner edits a spreadsheet;
@@ -23,7 +23,7 @@ flow. There is **no database and no backend server** in the traditional sense:
 flowchart LR
     Guest([Guest's browser])
 
-    subgraph GH["GitHub Pages (static site)"]
+    subgraph GH["Cloudflare Pages (static site)"]
       Pages["HTML / CSS / JS<br/>bundled by Vite"]
       Bookings["bookings.json<br/>(availability snapshot)"]
     end
@@ -288,12 +288,12 @@ flowchart TD
     end
 
     subgraph OnMain["On push to main"]
-      DeployPages["Deploy to GitHub Pages (deploy.yml)<br/>fetch bookings → build → publish"]
+      DeployPages["Deploy to Cloudflare Pages (deploy.yml)<br/>fetch bookings → build → upload"]
       DeployWorker["Deploy Worker to Cloudflare (deploy-worker.yml)<br/>wrangler deploy — only when worker/** changed"]
     end
 
     subgraph Cron["Every ~10 minutes"]
-      Refresh["Refresh bookings (refresh-bookings.yml)<br/>fetch-bookings.mjs → rebuild + deploy<br/>(no commit)"]
+      Refresh["Refresh bookings (refresh-bookings.yml)<br/>fetch-bookings.mjs → rebuild + upload to Pages<br/>(no commit)"]
     end
 
     PR([Feature branch + PR]) --> CI
