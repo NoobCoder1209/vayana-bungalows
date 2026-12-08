@@ -1415,12 +1415,14 @@ function applyHead(root, opts) {
   }
 
   // Rewrite canonical / og:url / twitter:url to point at the current
-  // locale's URL. Skips silently if the source doesn't ship them.
+  // locale's URL (absolute when the build supplies an origin). Skips
+  // silently if the source doesn't ship them.
   rewriteCanonicalUrls(headEl, {
     locale,
     basePath,
     pagePath,
     defaultLocale,
+    origin: opts.origin,
   });
 
   // Rewrite bare-relative internal hrefs to locale-aware root-absolute
@@ -1527,21 +1529,25 @@ function rewriteInternalHrefs(root, opts) {
 function buildHeadBlock(opts) {
   const { locale, basePath, pagePath, allLocales, defaultLocale } = opts;
 
-  // Hreflang alternates block.
+  // Hreflang alternates block. Absolute when the build supplies an origin —
+  // Google requires fully-qualified hreflang URLs.
   const hreflangLines = [];
   hreflangLines.push(`<!--${HREFLANG_OPEN}-->`);
   for (const loc of allLocales) {
-    const url = pageUrl({ basePath, pagePath, locale: loc, defaultLocale });
+    const url = absolutePageUrl(
+      opts.origin,
+      pageUrl({ basePath, pagePath, locale: loc, defaultLocale }),
+    );
     hreflangLines.push(
       `<link rel="alternate" hreflang="${escapeHtmlAttr(loc)}" href="${escapeHtmlAttr(url)}">`,
     );
   }
-  const defaultUrl = pageUrl({
+  const defaultUrl = absolutePageUrl(opts.origin, pageUrl({
     basePath,
     pagePath,
     locale: defaultLocale,
     defaultLocale,
-  });
+  }));
   hreflangLines.push(
     `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(defaultUrl)}">`,
   );
@@ -1735,12 +1741,24 @@ export function pageUrl({ basePath, pagePath, locale, defaultLocale }) {
 }
 
 /**
+ * Fully-qualified form of a pageUrl() path, for the tags that must be
+ * absolute: canonical, og:url, twitter:url and hreflang. Production builds
+ * pass `origin` (scheme + host, no trailing slash); the dev server and unit
+ * tests that omit it get the site-relative path back unchanged. Navigation
+ * URLs (lang pill, boot-redirect map) deliberately stay site-relative so a
+ * visitor stays on whatever host they arrived on.
+ */
+export function absolutePageUrl(origin, path) {
+  return origin ? `${origin}${path}` : path;
+}
+
+/**
  * Rewrite the value of a per-page URL meta tag to its locale-specific
  * form. Uses safeSetAttribute so the ampersand-in-value edge is handled
  * even though the URLs the plugin builds never contain `&` in practice.
  */
 function rewriteCanonicalUrls(headEl, opts) {
-  const url = pageUrl(opts);
+  const url = absolutePageUrl(opts.origin, pageUrl(opts));
   const canonical = headEl.querySelector('link[rel="canonical"]');
   if (canonical) safeSetAttribute(canonical, 'href', url);
 

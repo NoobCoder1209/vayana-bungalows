@@ -23,22 +23,41 @@ set -euo pipefail
 
 PROJECT="vayana-bungalows"
 BRANCH="main" # the project's production branch → a production deploy
-WRANGLER="npx --yes wrangler@4"
+# Exact version, matching worker/package-lock.json: this process holds the
+# Cloudflare token, so it must not float to whatever 4.x is newest.
+WRANGLER="npx --yes wrangler@4.104.0"
 
 if [[ ! -d dist ]]; then
   echo "deploy-pages: dist/ not found — run npm run build first" >&2
   exit 1
 fi
 
-projects_file="$(mktemp)"
-$WRANGLER pages project list > "$projects_file"
-if grep -qE "(^|[^[:alnum:]-])${PROJECT}([^[:alnum:]-]|$)" "$projects_file"; then
+# Prints the account's Pages projects. A failure here (bad token, wrong
+# account, network) stops the job — it must never be read as "not found".
+list_projects() {
+  $WRANGLER pages project list || {
+    echo "deploy-pages: could not list Pages projects — check CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID" >&2
+    exit 1
+  }
+}
+
+has_project() { # $1 = output of list_projects
+  grep -qE "(^|[^[:alnum:]-])${PROJECT}([^[:alnum:]-]|$)" <<<"$1"
+}
+
+projects="$(list_projects)"
+if has_project "$projects"; then
   echo "deploy-pages: project '${PROJECT}' exists"
 else
   echo "deploy-pages: creating project '${PROJECT}'"
-  $WRANGLER pages project create "$PROJECT" --production-branch="$BRANCH"
+  # A concurrent run (deploy.yml + the cron on the first merge) may create it
+  # between our list and our create. If create fails, re-check: the project
+  # existing now is success; anything else is a real error.
+  if ! $WRANGLER pages project create "$PROJECT" --production-branch="$BRANCH"; then
+    projects="$(list_projects)"
+    has_project "$projects" || { echo "deploy-pages: could not create '${PROJECT}'" >&2; exit 1; }
+    echo "deploy-pages: project '${PROJECT}' was created concurrently — continuing"
+  fi
 fi
 
-# --commit-dirty: the build writes public/assets/data/bookings.json into the
-# checkout, which wrangler would otherwise warn about as an uncommitted change.
-$WRANGLER pages deploy dist --project-name="$PROJECT" --branch="$BRANCH" --commit-dirty=true
+$WRANGLER pages deploy dist --project-name="$PROJECT" --branch="$BRANCH"

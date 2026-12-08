@@ -46,18 +46,19 @@ const DIST_DIR = join(REPO_ROOT, 'dist');
 // Compute the expected locale-prefixed URL for a page at `relPath`
 // inside dist/. Used by BOTH the boot-script assertion AND the
 // canonical/og:url/twitter:url assertion — extracting the derivation
-// keeps them in lockstep if the URL scheme ever changes. BASE mirrors
-// vite.config.js: the site is served from the domain root.
+// keeps them in lockstep if the URL scheme ever changes. BASE and ORIGIN
+// mirror vite.config.js: the site is served from the domain root.
 const BASE = '/';
+const ORIGIN = 'https://vayanadimare.com';
 function expectedUrlForRelPath(relPath) {
   if (relPath === 'index.html') return BASE;
   if (relPath === 'bg/index.html') return `${BASE}bg/`;
   return `${BASE}${relPath.replace(/\/?index\.html$/, '/')}`;
 }
 
-// Path portion of a URL tag value: drops a leading scheme+host if present, so
-// the assertion holds whether the plugin emits site-relative or absolute URLs.
-const urlPath = (u) => u.replace(/^https?:\/\/[^/]+/, '');
+// Fully-qualified form, for the SEO tags the build emits absolute
+// (canonical, og:url, twitter:url, hreflang). Navigation URLs stay relative.
+const expectedAbsUrlForRelPath = (relPath) => `${ORIGIN}${expectedUrlForRelPath(relPath)}`;
 
 // Walk the tree of all source HTML pages for staleness comparison. We
 // include EVERY *.html file outside dist/ + node_modules/ + .git/ so
@@ -313,14 +314,15 @@ test('smoke: every page has hreflang alternates for en + bg + x-default (unique,
     // the fallback — full SEO regression, previously invisible.
     // For any page at relPath, the x-default URL is the EN URL for
     // that relPath's sub-path (strip the leading `bg/` if present).
+    // EXACT, fully-qualified equality: Google requires absolute hreflang,
+    // and with a '/' base a suffix check would pass for any home URL.
     const enRelPath = relPath.startsWith('bg/') ? relPath.slice(3) : relPath;
-    const expectedDefaultUrl = expectedUrlForRelPath(enRelPath);
+    const expectedDefaultUrl = expectedAbsUrlForRelPath(enRelPath);
     const xDefault = alternates.find((a) => a.getAttribute('hreflang') === 'x-default');
     assert.ok(xDefault, `${relPath}: x-default alternate must exist`);
-    const xDefaultHref = xDefault.getAttribute('href') || '';
-    assert.ok(
-      xDefaultHref.endsWith(expectedDefaultUrl),
-      `${relPath}: x-default href "${xDefaultHref}" should end with "${expectedDefaultUrl}" (default-locale URL, NOT the mirror)`,
+    assert.equal(
+      xDefault.getAttribute('href') || '', expectedDefaultUrl,
+      `${relPath}: x-default href should be "${expectedDefaultUrl}" (default-locale URL, NOT the mirror)`,
     );
 
     // Symmetric: assert en+bg alternate hrefs match their locale's URL
@@ -328,15 +330,15 @@ test('smoke: every page has hreflang alternates for en + bg + x-default (unique,
     // bg hrefs point at each other's URLs.
     const enAlt = alternates.find((a) => a.getAttribute('hreflang') === 'en');
     const bgAlt = alternates.find((a) => a.getAttribute('hreflang') === 'bg');
-    const expectedEnUrl = expectedUrlForRelPath(enRelPath);
-    const expectedBgUrl = expectedUrlForRelPath(`bg/${enRelPath}`);
-    assert.ok(
-      (enAlt.getAttribute('href') || '').endsWith(expectedEnUrl),
-      `${relPath}: hreflang="en" href should end with "${expectedEnUrl}"`,
+    const expectedEnUrl = expectedAbsUrlForRelPath(enRelPath);
+    const expectedBgUrl = expectedAbsUrlForRelPath(`bg/${enRelPath}`);
+    assert.equal(
+      enAlt.getAttribute('href') || '', expectedEnUrl,
+      `${relPath}: hreflang="en" href should be "${expectedEnUrl}"`,
     );
-    assert.ok(
-      (bgAlt.getAttribute('href') || '').endsWith(expectedBgUrl),
-      `${relPath}: hreflang="bg" href should end with "${expectedBgUrl}"`,
+    assert.equal(
+      bgAlt.getAttribute('href') || '', expectedBgUrl,
+      `${relPath}: hreflang="bg" href should be "${expectedBgUrl}"`,
     );
   }
 });
@@ -507,35 +509,34 @@ test('smoke: EN home meta description / og:description / twitter:description con
   }
 });
 
-test('smoke: canonical / og:url / twitter:url point at THIS page\'s own emit URL (exact path match)', () => {
+test('smoke: canonical / og:url / twitter:url are THIS page\'s own absolute URL (exact match)', () => {
   for (const { relPath, doc } of pages) {
     const canonical = doc.querySelector('link[rel="canonical"]');
     const ogUrl = doc.querySelector('meta[property="og:url"]');
     const twitterUrl = doc.querySelector('meta[name="twitter:url"]');
-    const expectedPath = expectedUrlForRelPath(relPath);
-    // EXACT path equality (origin stripped). A suffix check is vacuous now
-    // that the base is '/': every URL "ends with '/'", so the BG mirror's
-    // '/bg/' would wrongly pass for the EN home. Equality forces each page
-    // to point at precisely its own emit URL.
-    if (canonical) {
-      const href = canonical.getAttribute('href') || '';
-      assert.equal(
-        urlPath(href), expectedPath,
-        `${relPath}: canonical "${href}" should point at "${expectedPath}"`,
-      );
-    }
+    const expected = expectedAbsUrlForRelPath(relPath);
+    // EXACT, fully-qualified equality. A suffix check is vacuous with a '/'
+    // base (every URL "ends with '/'"), and a path-only check can't tell a
+    // relative canonical — which would let the *.pages.dev copy claim to be
+    // canonical — from the correct absolute one. Every page ships a
+    // canonical, so its absence is a failure, not a skip. og:url is absent
+    // by design on the noindex thanks pages (no OG block), and no page
+    // carries twitter:url, so those two are checked only when present.
+    assert.ok(canonical, `${relPath}: missing <link rel="canonical">`);
+    assert.equal(
+      canonical.getAttribute('href') || '', expected,
+      `${relPath}: canonical should be "${expected}"`,
+    );
     if (ogUrl) {
-      const content = ogUrl.getAttribute('content') || '';
       assert.equal(
-        urlPath(content), expectedPath,
-        `${relPath}: og:url "${content}" should point at "${expectedPath}"`,
+        ogUrl.getAttribute('content') || '', expected,
+        `${relPath}: og:url should be "${expected}"`,
       );
     }
     if (twitterUrl) {
-      const content = twitterUrl.getAttribute('content') || '';
       assert.equal(
-        urlPath(content), expectedPath,
-        `${relPath}: twitter:url "${content}" should point at "${expectedPath}"`,
+        twitterUrl.getAttribute('content') || '', expected,
+        `${relPath}: twitter:url should be "${expected}"`,
       );
     }
   }

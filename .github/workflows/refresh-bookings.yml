@@ -64,8 +64,24 @@ jobs:
           # URL so each deploy gets a fresh cache key at the CDN edge.
           VITE_BUILD_ID: ${{ github.run_id }}
 
-      - name: Upload to Cloudflare Pages
+      - name: Skip upload if main moved during this run
+        # This run built the commit it checked out. If a newer commit landed
+        # on main meanwhile, deploy.yml is publishing that one — uploading our
+        # older build afterwards would roll the live site back until the next
+        # refresh. Skip; the newer deploy already carries fresh bookings.
+        id: fresh
         if: ${{ inputs.dry_run != true }}
+        run: |
+          git fetch --quiet --depth=1 origin main
+          if [[ "$(git rev-parse HEAD)" == "$(git rev-parse FETCH_HEAD)" ]]; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::main moved during this run — skipping upload; the newer commit's deploy publishes the site"
+          fi
+
+      - name: Upload to Cloudflare Pages
+        if: ${{ inputs.dry_run != true && steps.fresh.outputs.stale == 'false' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

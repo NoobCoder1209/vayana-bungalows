@@ -548,6 +548,58 @@ test('applyLocale: canonical + og:url + twitter:url rewritten per locale', () =>
   assert.match(out, /name="twitter:url" content="\/vayana-bungalows\/bg\/enquiries\/"/);
 });
 
+test('applyLocale: with an origin, canonical / og:url / twitter:url / hreflang are absolute', () => {
+  // Production builds pass `origin`. Search engines and OG scrapers need
+  // fully-qualified URLs here — a site-relative canonical would let the
+  // *.pages.dev copy of the site claim to be canonical too.
+  const src = [
+    '<!doctype html><html><head>',
+    '<link rel="canonical" href="/foo/">',
+    '<meta property="og:url" content="/foo/">',
+    '<meta name="twitter:url" content="/foo/">',
+    '</head><body></body></html>',
+  ].join('');
+  const out = applyLocale(
+    src,
+    headOpts({
+      locale: 'bg', dict: {}, pagePath: 'enquiries/index.html',
+      basePath: '/', origin: 'https://vayanadimare.com',
+    }),
+  );
+  assert.match(out, /rel="canonical" href="https:\/\/vayanadimare\.com\/bg\/enquiries\/"/);
+  assert.match(out, /property="og:url" content="https:\/\/vayanadimare\.com\/bg\/enquiries\/"/);
+  assert.match(out, /name="twitter:url" content="https:\/\/vayanadimare\.com\/bg\/enquiries\/"/);
+  assert.match(out, /hreflang="en" href="https:\/\/vayanadimare\.com\/enquiries\/"/);
+  assert.match(out, /hreflang="bg" href="https:\/\/vayanadimare\.com\/bg\/enquiries\/"/);
+  assert.match(out, /hreflang="x-default" href="https:\/\/vayanadimare\.com\/enquiries\/"/);
+});
+
+test('applyLocale: with an origin, boot-redirect map and lang-pill hrefs stay site-relative', () => {
+  // Navigation must keep the visitor on whatever host they're on (custom
+  // domain, *.pages.dev preview, localhost preview) — only the SEO tags
+  // above become absolute.
+  const src = [
+    '<!doctype html><html><head></head><body>',
+    '<nav class="site-header__lang">',
+    '<a class="site-header__lang-seg" data-lang="en" href="#">EN</a>',
+    '<a class="site-header__lang-seg" data-lang="bg" href="#">BG</a>',
+    '</nav></body></html>',
+  ].join('');
+  const out = applyLocale(
+    src,
+    headOpts({
+      locale: 'en', dict: {}, pagePath: 'enquiries/index.html',
+      basePath: '/', origin: 'https://vayanadimare.com',
+    }),
+  );
+  const m = out.match(/data-lang-urls="([^"]+)"/);
+  assert.ok(m, 'data-lang-urls attribute must be present');
+  const langUrls = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+  assert.deepEqual(langUrls, { bg: '/bg/enquiries/', en: '/enquiries/' });
+  assert.match(out, /data-lang="bg" href="\/bg\/enquiries\/"|href="\/bg\/enquiries\/"[^>]*data-lang="bg"/);
+  assert.doesNotMatch(out, /class="site-header__lang-seg[^"]*"[^>]*href="https?:/);
+});
+
 test('applyLocale: data-lang-pill-expected marker when source has .site-header__lang', () => {
   const out = applyLocale(
     '<!doctype html><html><head></head><body><nav class="site-header__lang">pill</nav></body></html>',
