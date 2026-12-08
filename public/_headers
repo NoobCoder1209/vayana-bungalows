@@ -1,0 +1,16 @@
+# Cloudflare Pages response headers (copied verbatim to dist/_headers).
+# https://developers.cloudflare.com/pages/configuration/headers/
+#
+# Everything Vite emits directly under /assets/ has a content hash in its
+# filename (JS, CSS, every responsive WebP), so a given URL never changes
+# content — cache it for a year and skip revalidation.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# /assets/data/bookings.json is NOT hashed: the bookings cron rewrites it in
+# place every refresh. Detach the rule above so it keeps Pages' default
+# (revalidate every time). Detaching instead of setting a second
+# Cache-Control matters: Pages joins duplicate headers with a comma, which
+# would leave "immutable" on the file. Must stay below the /assets/* rule.
+/assets/data/*
+  ! Cache-Control

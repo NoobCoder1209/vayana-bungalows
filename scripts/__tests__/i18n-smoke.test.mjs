@@ -60,6 +60,10 @@ function expectedUrlForRelPath(relPath) {
 // (canonical, og:url, twitter:url, hreflang). Navigation URLs stay relative.
 const expectedAbsUrlForRelPath = (relPath) => `${ORIGIN}${expectedUrlForRelPath(relPath)}`;
 
+// Standalone not-found page (public/404.html → dist/404.html), excluded from
+// the per-page invariants in collectPages and checked by its own test.
+const NOT_FOUND_PAGE = '404.html';
+
 // Walk the tree of all source HTML pages for staleness comparison. We
 // include EVERY *.html file outside dist/ + node_modules/ + .git/ so
 // editing any sub-page (`stay/index.html`, `enquiries/thanks/index.html`,
@@ -188,6 +192,11 @@ function collectPages(root) {
         // compares against '/'-separated URL templates, so on Windows the
         // native '\' separator must be translated here once.
         const relPath = relative(root, full).split(sep).join('/');
+        // dist/404.html is the standalone, bilingual Cloudflare Pages
+        // not-found page copied from public/ — not a plugin-built page, so it
+        // has no hreflang / lang pill / boot script / canonical by design. It
+        // has its own test below instead of the per-page invariants.
+        if (relPath === NOT_FOUND_PAGE) continue;
         const html = readFileSync(full, 'utf8');
         out.push({ relPath, html, doc: parse(html, { comment: true }) });
       }
@@ -695,6 +704,42 @@ test('smoke: dist/robots.txt exists, disallows enquiry, advertises the sitemap',
   assert.match(txt, /^User-agent: \*/m);
   assert.match(txt, /^Disallow: \/enquiries\/$/m, 'disallows enquiry path');
   assert.match(txt, /^Sitemap: https:\/\/vayanadimare\.com\/sitemap\.xml$/m);
+});
+
+test('smoke: dist/404.html is a noindex, canonical-free not-found page with root-absolute links (EN + BG)', () => {
+  // Cloudflare Pages serves the nearest 404.html with HTTP 404; without one it
+  // falls back to the home page with a 200 (a soft 404).
+  const p = join(DIST_DIR, NOT_FOUND_PAGE);
+  assert.ok(existsSync(p), 'dist/404.html must exist (copied from public/404.html)');
+  const doc = parse(readFileSync(p, 'utf8'));
+  assert.equal(
+    doc.querySelector('meta[name="robots"]')?.getAttribute('content'), 'noindex',
+    '404 page must be noindex',
+  );
+  assert.equal(doc.querySelector('link[rel="canonical"]'), null, '404 page must not declare a canonical');
+  // Served at arbitrary depths (/x/y/z), so every link must be root-absolute.
+  const hrefs = doc.querySelectorAll('a[href]').map((a) => a.getAttribute('href'));
+  assert.ok(hrefs.length > 0, '404 page should link somewhere');
+  for (const h of hrefs) assert.match(h, /^\//, `404 link "${h}" must be root-absolute`);
+  // Both locales are offered: an EN home link and the BG mirror.
+  assert.ok(hrefs.includes('/'), '404 page links the EN home');
+  assert.ok(hrefs.includes('/bg/'), '404 page links the BG home');
+  assert.ok(doc.querySelector('[lang="bg"]'), '404 page carries a lang="bg" section');
+});
+
+test('smoke: dist/_headers caches hashed assets immutably but not bookings.json', () => {
+  const p = join(DIST_DIR, '_headers');
+  assert.ok(existsSync(p), 'dist/_headers must exist (copied from public/_headers)');
+  const lines = readFileSync(p, 'utf8').split('\n').map((l) => l.trimEnd()).filter((l) => l && !l.startsWith('#'));
+  const assetsIdx = lines.indexOf('/assets/*');
+  const dataIdx = lines.indexOf('/assets/data/*');
+  assert.ok(assetsIdx >= 0, '/assets/* rule present');
+  assert.equal(lines[assetsIdx + 1].trim(), 'Cache-Control: public, max-age=31536000, immutable');
+  // The data rule must come AFTER /assets/* (a detach only removes headers
+  // added by earlier rules) and must detach Cache-Control rather than set a
+  // second one (Pages comma-joins duplicates, which would keep "immutable").
+  assert.ok(dataIdx > assetsIdx, '/assets/data/* rule must follow /assets/*');
+  assert.equal(lines[dataIdx + 1].trim(), '! Cache-Control');
 });
 
 test('smoke: the enquiry form + thanks page carry robots noindex (EN + BG)', () => {
