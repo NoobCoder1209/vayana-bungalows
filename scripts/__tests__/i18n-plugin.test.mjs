@@ -537,7 +537,7 @@ test('applyLocale: boot-redirect script sets sentinel + no decodeURIComponent', 
 // writes is what the Cloudflare Pages middleware (functions/_middleware.js)
 // reads to respect an explicit language choice — the middleware can't see
 // localStorage.
-function runBoot({ locale = 'en', search = '', stored = null, protocol = 'https:' } = {}) {
+function runBoot({ locale = 'en', search = '', hash = '', stored = null, protocol = 'https:' } = {}) {
   const out = applyLocale(
     '<!doctype html><html><head></head><body></body></html>',
     headOpts({ locale, dict: {}, pagePath: 'stay/index.html', basePath: '/' }),
@@ -557,7 +557,7 @@ function runBoot({ locale = 'en', search = '', stored = null, protocol = 'https:
     documentElement: { setAttribute() {} },
     set cookie(v) { cookies.push(v); },
   };
-  const location = { search, protocol, replace(u) { env.replaced = u; } };
+  const location = { search, hash, protocol, replace(u) { env.replaced = u; } };
   const localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, v),
@@ -602,6 +602,19 @@ test('boot script: an unknown stored or ?lang= value writes no cookie', () => {
 
 test('boot script: Secure flag only over https (localhost preview is http)', () => {
   assert.doesNotMatch(runBoot({ locale: 'bg', stored: 'bg', protocol: 'http:' }).cookies[0], /Secure/);
+});
+
+test('boot script: stored-choice redirect keeps the query string and hash (booking dates, offers)', () => {
+  // e.g. the first-visit middleware sent a visitor who chose English to
+  // /bg/enquiries/?offer=…; bouncing back must not drop the offer or dates.
+  const r = runBoot({ locale: 'bg', stored: 'en', search: '?offer=Summer&checkin=2027-06-10', hash: '#form' });
+  assert.equal(r.replaced, '/stay/?offer=Summer&checkin=2027-06-10#form');
+});
+
+test('boot script: ?lang= redirect keeps the other query params, drops lang=', () => {
+  assert.equal(runBoot({ locale: 'en', search: '?lang=bg' }).replaced, '/bg/stay/');
+  assert.equal(runBoot({ locale: 'en', search: '?lang=bg&checkin=2027-06-10' }).replaced, '/bg/stay/?checkin=2027-06-10');
+  assert.equal(runBoot({ locale: 'en', search: '?x=1&lang=bg&y=2', hash: '#h' }).replaced, '/bg/stay/?x=1&y=2#h');
 });
 
 test('applyLocale: canonical + og:url + twitter:url rewritten per locale', () => {

@@ -726,6 +726,15 @@ test('smoke: dist/_routes.json keeps the first-visit middleware off assets, /bg/
   for (const f of rootFiles) {
     assert.ok(routes.exclude.includes(f), `dist root file ${f} must be in _routes.json exclude`);
   }
+  // Top-level directories: page folders (they hold an index.html — the
+  // English pages the middleware is meant to see) are fine; anything else
+  // (e.g. a future public/images/) must be excluded or it invokes the Function.
+  const rootDirs = readdirSync(DIST_DIR, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  for (const d of rootDirs) {
+    const isPageDir = existsSync(join(DIST_DIR, d, 'index.html'));
+    const excluded = routes.exclude.includes(`/${d}/*`);
+    assert.ok(isPageDir || excluded, `dist/${d}/ is not a page folder, so _routes.json must exclude /${d}/*`);
+  }
   // Cloudflare limits: ≤100 rules total, each ≤100 chars.
   const all = [...routes.include, ...routes.exclude];
   assert.ok(all.length <= 100, `too many _routes.json rules (${all.length})`);

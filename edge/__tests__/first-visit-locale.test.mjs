@@ -11,7 +11,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { firstVisitRedirect, acceptsBulgarian, LANG_COOKIE } from '../first-visit-locale.js';
 
-const base = { pathname: '/', search: '', cookieHeader: null, acceptLanguage: null, country: null };
+// Defaults model a real browser arriving from outside the site: it always sends
+// Accept-Language, and Sec-Fetch-Site is 'cross-site' (search, shared link) or
+// 'none' (typed URL / bookmark).
+const base = {
+  pathname: '/', search: '', cookieHeader: null, acceptLanguage: 'en-US,en;q=0.9',
+  country: null, secFetchSite: 'cross-site', referer: null, host: 'vayanadimare.com', userAgent: 'Mozilla/5.0',
+};
 const decide = (over) => firstVisitRedirect({ ...base, ...over });
 
 test('cookie name is vb_lang (shared with the boot script + lang.js)', () => {
@@ -38,7 +44,7 @@ test('query string is preserved on the redirect (e.g. booking dates)', () => {
 test('non-Bulgarian visitor with a non-Bulgarian browser → no redirect', () => {
   assert.equal(decide({ country: 'RO', acceptLanguage: 'ro-RO,ro;q=0.9,en;q=0.8' }), null);
   assert.equal(decide({ country: 'US', acceptLanguage: 'en-US' }), null);
-  assert.equal(decide({}), null, 'no country + no Accept-Language (e.g. many crawlers) → English');
+  assert.equal(decide({}), null, 'not in BG, English browser → English');
 });
 
 test('an explicit language choice (vb_lang cookie) always wins', () => {
@@ -88,4 +94,47 @@ test('vb_lang cookie name matches the boot script (i18n-plugin.js) and lang.js',
   const lang = readFileSync(new URL('../../assets/js/lang.js', import.meta.url), 'utf8');
   assert.ok(plugin.includes(`document.cookie='${LANG_COOKIE}='`), 'boot script must write vb_lang');
   assert.match(lang, new RegExp(`const LANG_COOKIE = '${LANG_COOKIE}'`), 'lang.js must write vb_lang');
+});
+
+// ── Review follow-ups: only redirect visitors arriving from OUTSIDE the site ──
+// A click within the site (pill, menu, dock link, new tab via Cmd-click, the
+// boot script's own location.replace) must never be redirected — otherwise a
+// lost cookie bounces an English choice back to /bg/ (or loops forever).
+
+test('same-site navigation is never redirected (Sec-Fetch-Site: same-origin)', () => {
+  assert.equal(decide({ country: 'BG', acceptLanguage: 'bg', secFetchSite: 'same-origin' }), null);
+});
+
+test('typed URL / bookmark (Sec-Fetch-Site: none) and external links still redirect', () => {
+  assert.equal(decide({ country: 'BG', secFetchSite: 'none' }), '/bg/');
+  assert.equal(decide({ country: 'BG', secFetchSite: 'cross-site' }), '/bg/');
+});
+
+test('no Sec-Fetch-Site (older Safari): a same-host Referer means internal navigation', () => {
+  assert.equal(decide({ country: 'BG', secFetchSite: null, referer: 'https://vayanadimare.com/bg/stay/' }), null);
+  assert.equal(decide({ country: 'BG', secFetchSite: null, referer: 'https://www.google.com/' }), '/bg/');
+  assert.equal(decide({ country: 'BG', secFetchSite: null, referer: null }), '/bg/');
+  assert.equal(decide({ country: 'BG', secFetchSite: null, referer: 'not a url' }), '/bg/');
+});
+
+test('no Accept-Language header (crawlers, link-preview fetchers) → never redirected', () => {
+  assert.equal(decide({ country: 'BG', acceptLanguage: null }), null);
+  assert.equal(decide({ country: 'BG', acceptLanguage: '' }), null);
+});
+
+test('known bots / link-preview fetchers on a BG IP keep the English page', () => {
+  for (const ua of [
+    'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+    'facebookexternalhit/1.1',
+    'WhatsApp/2.23.20.0',
+    'Viber/21.0',
+    'TelegramBot (like TwitterBot)',
+    'Mozilla/5.0 (compatible; bingbot/2.0)',
+  ]) {
+    assert.equal(decide({ country: 'BG', acceptLanguage: 'bg', userAgent: ua }), null, ua);
+  }
+});
+
+test('a duplicated vb_lang cookie still counts as a choice if any copy is valid', () => {
+  assert.equal(decide({ country: 'BG', cookieHeader: 'vb_lang=xx; vb_lang=en' }), null);
 });

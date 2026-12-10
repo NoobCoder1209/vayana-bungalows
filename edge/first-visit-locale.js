@@ -7,10 +7,17 @@
 // (edge/__tests__/first-visit-locale.test.mjs).
 //
 // Rule: an ENGLISH page is redirected to its /bg/ mirror when the visitor
+//   - is ARRIVING from outside the site (search result, shared link, typed
+//     URL) — never on a click within the site, and
 //   - has not chosen a language yet (no valid vb_lang cookie), and
 //   - didn't ask for one explicitly (no ?lang= in the URL), and
+//   - is a browser (sends Accept-Language; not a known bot/preview fetcher), and
 //   - their browser lists Bulgarian (Accept-Language) OR Cloudflare places
 //     them in Bulgaria (request.cf.country === 'BG').
+// The "arriving from outside" rule is what makes a language choice safe even
+// when the vb_lang cookie is lost or blocked: the pill, menu links, a Cmd-click
+// new tab and the boot script's own location.replace() are all same-origin
+// navigations, so they are never bounced back to /bg/.
 // Bulgarian pages are never redirected — someone already on /bg/ chose it or
 // followed a BG link. Browser language catches Bulgarians abroad; location
 // catches the many Bulgarians whose phone/computer is set to English.
@@ -43,13 +50,30 @@ function chosenLocale(cookieHeader) {
   if (!cookieHeader) return null;
   for (const pair of cookieHeader.split(';')) {
     const [name, ...rest] = pair.trim().split('=');
-    if (name === LANG_COOKIE) {
-      const value = rest.join('=').trim();
-      return KNOWN_LOCALES.has(value) ? value : null;
-    }
+    if (name !== LANG_COOKIE) continue;
+    const value = rest.join('=').trim();
+    if (KNOWN_LOCALES.has(value)) return value; // any valid copy counts
   }
   return null;
 }
+
+// A navigation from a page on this same site: browsers send
+// Sec-Fetch-Site: same-origin. Older Safari (< 16.4) doesn't send it, so fall
+// back to a Referer on the same host (the default referrer policy sends at
+// least the origin for same-origin navigations).
+function isInternalNavigation(secFetchSite, referer, host) {
+  if (secFetchSite) return secFetchSite === 'same-origin';
+  if (!referer || !host) return false;
+  try {
+    return new URL(referer).host === host;
+  } catch {
+    return false;
+  }
+}
+
+// Crawlers and link-preview fetchers (Viber/WhatsApp previews run from the
+// sharer's phone, so they carry a BG IP) must see the page that was linked.
+const BOT_UA = /bot\b|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|viber|telegram|embedly|discord|slack/i;
 
 // English directory-form pages only: '/', '/stay/', '/enquiries/thanks/'.
 // Excludes the /bg/ mirror and any file path (assets, favicons, sitemap,
@@ -63,13 +87,21 @@ function isEnglishPage(pathname) {
 /**
  * Where to send a first-time visitor, or null to serve the requested page.
  * @param {{ pathname: string, search: string, cookieHeader: string|null,
- *           acceptLanguage: string|null, country: string|null }} req
+ *           acceptLanguage: string|null, country: string|null,
+ *           secFetchSite?: string|null, referer?: string|null,
+ *           host?: string|null, userAgent?: string|null }} req
  * @returns {string|null} site-relative redirect target
  */
-export function firstVisitRedirect({ pathname, search, cookieHeader, acceptLanguage, country }) {
+export function firstVisitRedirect({
+  pathname, search, cookieHeader, acceptLanguage, country,
+  secFetchSite = null, referer = null, host = null, userAgent = null,
+}) {
   if (!isEnglishPage(pathname)) return null;
+  if (isInternalNavigation(secFetchSite, referer, host)) return null;
   if (chosenLocale(cookieHeader)) return null;
   if (/[?&]lang=/.test(search || '')) return null;
+  if (!acceptLanguage) return null; // not a browser (crawler, preview fetcher)
+  if (userAgent && BOT_UA.test(userAgent)) return null;
   const wantsBulgarian = country === 'BG' || acceptsBulgarian(acceptLanguage);
   return wantsBulgarian ? `/bg${pathname}${search || ''}` : null;
 }

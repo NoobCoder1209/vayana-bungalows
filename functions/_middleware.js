@@ -19,12 +19,18 @@ export async function onRequest(context) {
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
   const url = new URL(request.url);
+  const h = request.headers;
   const location = firstVisitRedirect({
     pathname: url.pathname,
     search: url.search,
-    cookieHeader: request.headers.get('cookie'),
-    acceptLanguage: request.headers.get('accept-language'),
+    cookieHeader: h.get('cookie'),
+    acceptLanguage: h.get('accept-language'),
     country: request.cf?.country ?? null,
+    // "Arriving from outside" vs a click within the site (see the module).
+    secFetchSite: h.get('sec-fetch-site'),
+    referer: h.get('referer'),
+    host: url.host,
+    userAgent: h.get('user-agent'),
   });
   if (!location) return context.next();
 
