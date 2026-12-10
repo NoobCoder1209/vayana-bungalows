@@ -359,6 +359,30 @@ test('lang.js: click on inactive segment writes localStorage and does NOT preven
   assert.equal(storage.getItem('vb.lang'), 'bg', 'inactive click persists chosen locale');
 });
 
+test('lang.js: click on inactive segment also writes the vb_lang cookie (read by the Pages middleware)', async () => {
+  // The first-visit middleware (functions/_middleware.js) can't read
+  // localStorage; the cookie is how an explicit pill choice — e.g. English
+  // for a visitor in Bulgaria — stops it from auto-redirecting to /bg/.
+  const { document } = makeDom(HTML_EN_ACTIVE);
+  const initLang = await loadInitLang({ document, localStorage: makeStorage() });
+  initLang();
+  const bgSeg = document
+    .querySelector('.site-header__lang')
+    .querySelectorAll('.site-header__lang-seg')[1];
+  bgSeg._dispatchClick();
+  assert.match(String(document.cookie), /^vb_lang=bg; Path=\/; Max-Age=31536000; SameSite=Lax(; Secure)?$/);
+});
+
+test('lang.js: modifier-click and active-segment click write no cookie', async () => {
+  const { document } = makeDom(HTML_EN_ACTIVE);
+  const initLang = await loadInitLang({ document, localStorage: makeStorage() });
+  initLang();
+  const segs = document.querySelector('.site-header__lang').querySelectorAll('.site-header__lang-seg');
+  segs[1]._dispatchClick({ metaKey: true }); // new tab — current tab didn't switch
+  segs[0]._dispatchClick(); // already-active EN segment
+  assert.equal(document.cookie, undefined);
+});
+
 test('lang.js: modifier-click on inactive segment does NOT persist (new tab)', async () => {
   const { document } = makeDom(HTML_EN_ACTIVE);
   const storage = makeStorage();

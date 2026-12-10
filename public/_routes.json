@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/bg",
+    "/bg/*",
+    "/assets/*",
+    "/404.html",
+    "/favicon.ico",
+    "/favicon.svg",
+    "/favicon-512.png",
+    "/apple-touch-icon.png",
+    "/og-home.jpg",
+    "/og-stay.jpg",
+    "/site.webmanifest",
+    "/robots.txt",
+    "/sitemap.xml"
+  ]
+}

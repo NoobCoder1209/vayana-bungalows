@@ -706,6 +706,32 @@ test('smoke: dist/robots.txt exists, disallows enquiry, advertises the sitemap',
   assert.match(txt, /^Sitemap: https:\/\/vayanadimare\.com\/sitemap\.xml$/m);
 });
 
+test('smoke: dist/_routes.json keeps the first-visit middleware off assets, /bg/ and every root file', () => {
+  // public/_routes.json scopes functions/_middleware.js to English pages. Any
+  // file served from the dist root that is NOT excluded would invoke the
+  // Function on every request (Functions quota) for no reason — so a new file
+  // dropped into public/ must be added to the exclude list.
+  const p = join(DIST_DIR, '_routes.json');
+  assert.ok(existsSync(p), 'dist/_routes.json must exist (copied from public/_routes.json)');
+  const routes = JSON.parse(readFileSync(p, 'utf8'));
+  assert.equal(routes.version, 1);
+  assert.deepEqual(routes.include, ['/*']);
+  for (const must of ['/bg', '/bg/*', '/assets/*']) {
+    assert.ok(routes.exclude.includes(must), `_routes.json must exclude ${must}`);
+  }
+  const PAGES_CONFIG = new Set(['_headers', '_routes.json', 'index.html']);
+  const rootFiles = readdirSync(DIST_DIR, { withFileTypes: true })
+    .filter((e) => e.isFile() && !PAGES_CONFIG.has(e.name))
+    .map((e) => `/${e.name}`);
+  for (const f of rootFiles) {
+    assert.ok(routes.exclude.includes(f), `dist root file ${f} must be in _routes.json exclude`);
+  }
+  // Cloudflare limits: ≤100 rules total, each ≤100 chars.
+  const all = [...routes.include, ...routes.exclude];
+  assert.ok(all.length <= 100, `too many _routes.json rules (${all.length})`);
+  for (const r of all) assert.ok(r.length <= 100, `rule too long: ${r}`);
+});
+
 test('smoke: dist/404.html is a noindex, canonical-free not-found page with root-absolute links (EN + BG)', () => {
   // Cloudflare Pages serves the nearest 404.html with HTTP 404; without one it
   // falls back to the home page with a 200 (a soft 404).

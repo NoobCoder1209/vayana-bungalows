@@ -1236,6 +1236,13 @@ const JSONLD_CLOSE = 'i18n:jsonld close';
 //   3. Sentinel `data-i18n-redirecting="1"` on <html> before location.replace()
 //      so runtime lang.js can distinguish an in-flight boot from a
 //      committed navigation.
+//   4. Mirror an explicit choice (?lang= or a valid stored vb.lang) into the
+//      `vb_lang` cookie BEFORE any redirect. The Cloudflare Pages middleware
+//      (functions/_middleware.js, edge/first-visit-locale.js) can't read
+//      localStorage; the cookie is how it knows not to auto-redirect a visitor
+//      who chose English. Writing it before redirecting also breaks the one
+//      possible loop: a pre-cookie visitor who chose EN, sent to /bg/ by the
+//      middleware, gets the cookie here and bounces back exactly once.
 //
 // The JSON parse is guarded by try/catch so a corrupt data attr does not
 // halt the boot logic — it degrades to "no redirect" and lang.js on the
@@ -1249,7 +1256,7 @@ const JSONLD_CLOSE = 'i18n:jsonld close';
 //   * try/catch wraps localStorage (private-browsing throws) and JSON.parse
 //     (defensive: the attr is emitted by the plugin as valid JSON, but a
 //     downstream transform could corrupt it).
-const BOOT_BODY = `(function(){try{var s=document.currentScript||document.querySelector('script[data-locale]');if(!s)return;var here=s.getAttribute('data-locale');var urls={};try{urls=JSON.parse(s.getAttribute('data-lang-urls')||'{}');}catch(e){urls={};}function go(u){if(!u)return false;try{document.documentElement.setAttribute('data-i18n-redirecting','1');}catch(e){}location.replace(u);return true;}var q=null;var m=location.search.match(/[?&]lang=([^&]*)/);if(m){var v=m[1];if(Object.prototype.hasOwnProperty.call(urls,v))q=v;}if(q){try{localStorage.setItem('vb.lang',q);}catch(e){}if(q!==here&&urls[q]){if(go(urls[q]))return;}}else{var st=null;try{st=localStorage.getItem('vb.lang');}catch(e){}if(st&&st!==here&&Object.prototype.hasOwnProperty.call(urls,st)){if(go(urls[st]))return;}}}catch(e){}})();`;
+const BOOT_BODY = `(function(){try{var s=document.currentScript||document.querySelector('script[data-locale]');if(!s)return;var here=s.getAttribute('data-locale');var urls={};try{urls=JSON.parse(s.getAttribute('data-lang-urls')||'{}');}catch(e){urls={};}function go(u){if(!u)return false;try{document.documentElement.setAttribute('data-i18n-redirecting','1');}catch(e){}location.replace(u);return true;}function ck(v){try{document.cookie='vb_lang='+v+'; Path=/; Max-Age=31536000; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');}catch(e){}}var q=null;var m=location.search.match(/[?&]lang=([^&]*)/);if(m){var v=m[1];if(Object.prototype.hasOwnProperty.call(urls,v))q=v;}if(q){try{localStorage.setItem('vb.lang',q);}catch(e){}ck(q);if(q!==here&&urls[q]){if(go(urls[q]))return;}}else{var st=null;try{st=localStorage.getItem('vb.lang');}catch(e){}if(st&&Object.prototype.hasOwnProperty.call(urls,st)){ck(st);if(st!==here){if(go(urls[st]))return;}}}}catch(e){}})();`;
 
 // Precompiled strip regexes for the two known marker pairs (L4). Marker
 // texts are module-scope constants (HREFLANG_OPEN/CLOSE, BOOT_OPEN/CLOSE),
