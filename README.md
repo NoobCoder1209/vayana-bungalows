@@ -66,8 +66,11 @@ of search results; `public/404.html` is the not-found page. The old GitHub
 Pages address (`noobcoder1209.github.io/vayana-bungalows/`) now serves only
 redirect stubs built by `scripts/build-gh-redirects.mjs` and published by
 `.github/workflows/github-pages-redirects.yml`: every old EN/BG page forwards
-to the same page on `vayanadimare.com` (query and `#hash` kept), and a
-catch-all `404.html` forwards any other old URL. The Cloudflare
+to the same page on `vayanadimare.com` (query, `#hash` and a language choice
+made on the old site kept), a catch-all `404.html` forwards any other old URL,
+and the old `sitemap.xml` and share images stay at their old URLs. The list of
+old pages is frozen in the script, so renaming a page later can't drop an old
+URL's redirect. The Cloudflare
 Worker at `worker/` deploys via
 `.github/workflows/deploy-worker.yml` when `worker/**` changes.
 

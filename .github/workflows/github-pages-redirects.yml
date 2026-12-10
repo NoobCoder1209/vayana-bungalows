@@ -4,7 +4,9 @@ name: GitHub Pages → vayanadimare.com redirects
 # to Cloudflare Pages at https://vayanadimare.com. This publishes, in place of
 # the old site, a set of redirect stubs (scripts/build-gh-redirects.mjs): every
 # old page — EN and its BG mirror — forwards to the same page on the new domain
-# (keeping ?query and #hash), and a catch-all 404.html forwards anything else.
+# (keeping ?query, #hash and a language choice made on the old site), a
+# catch-all 404.html forwards anything else, and the old sitemap + share
+# images stay at their old URLs.
 # Without it the old address keeps serving a frozen copy with stale bookings.
 #
 # Runs when the generator or this workflow changes on main, or manually.
@@ -16,16 +18,18 @@ on:
     paths:
       - 'scripts/build-gh-redirects.mjs'
       - '.github/workflows/github-pages-redirects.yml'
+      # Share images are republished at their old paths from public/.
+      - 'public/og-home.jpg'
+      - 'public/og-stay.jpg'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: gh-pages-redirects
-  cancel-in-progress: true
+  # Never kill a Pages deployment half-way; a newer run waits instead.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -41,8 +45,6 @@ jobs:
       # No npm install: the generator uses only Node built-ins.
       - run: node scripts/build-gh-redirects.mjs gh-redirects
 
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
-
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
         with:
           path: gh-redirects
@@ -50,6 +52,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # Only the publishing job gets Pages write + the OIDC token.
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
