@@ -35,6 +35,9 @@
 import { isPrimaryClick } from './util/is-primary-click.js';
 
 const STORAGE_KEY = 'vb.lang';
+// Cookie mirror of the choice, read server-side by functions/_middleware.js
+// via edge/first-visit-locale.js (LANG_COOKIE there). KEEP IN SYNC.
+const LANG_COOKIE = 'vb_lang';
 const PILL_SELECTOR = '.site-header__lang';
 const SEG_SELECTOR = '.site-header__lang-seg';
 const REDIRECT_FLAG = 'data-i18n-redirecting';
@@ -166,6 +169,19 @@ export function initLang() {
         } catch (err) {
           // localStorage denied (Safari private mode, quota, disabled
           // cookies). The boot script's own storage read is also try/wrapped.
+        }
+        // Mirror the choice into the vb_lang cookie: the Cloudflare Pages
+        // first-visit middleware (functions/_middleware.js) can't read
+        // localStorage, and without this an explicit English choice from a
+        // visitor in Bulgaria would be auto-redirected back to /bg/. Same
+        // format as the boot script's ck() in scripts/i18n-plugin.js.
+        // Separate try so a storage failure above doesn't skip it.
+        try {
+          const secure = typeof location !== 'undefined' && location.protocol === 'https:';
+          document.cookie = `${LANG_COOKIE}=${targetLang}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`;
+        } catch (err) {
+          // Cookies blocked — the localStorage choice still drives the
+          // client-side boot redirect.
         }
       }
       // Let default navigation run.

@@ -531,6 +531,112 @@ test('applyLocale: boot-redirect script sets sentinel + no decodeURIComponent', 
   assert.doesNotMatch(out, /decodeURIComponent/);
 });
 
+// ── boot-redirect script: behaviour (executed, not grepped) ──────────────
+// Runs the exact emitted BOOT_BODY against a fake document/location/
+// localStorage, so these assert what the script DOES. The vb_lang cookie it
+// writes is what the Cloudflare Pages middleware (functions/_middleware.js)
+// reads to respect an explicit language choice — the middleware can't see
+// localStorage.
+function runBoot({ locale = 'en', search = '', hash = '', stored = null, protocol = 'https:' } = {}) {
+  const out = applyLocale(
+    '<!doctype html><html><head></head><body></body></html>',
+    headOpts({ locale, dict: {}, pagePath: 'stay/index.html', basePath: '/' }),
+  );
+  const tag = out.match(/<script data-locale="([^"]+)" data-lang-urls="([^"]+)">([\s\S]*?)<\/script>/);
+  assert.ok(tag, 'boot script must be emitted');
+  const urlsJson = tag[2].replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const script = {
+    getAttribute: (n) => (n === 'data-locale' ? tag[1] : n === 'data-lang-urls' ? urlsJson : null),
+  };
+  const store = new Map(stored ? [['vb.lang', stored]] : []);
+  const cookies = [];
+  const env = { replaced: null };
+  const document = {
+    currentScript: script,
+    querySelector: () => script,
+    documentElement: { setAttribute() {} },
+    set cookie(v) { cookies.push(v); },
+  };
+  const location = { search, hash, protocol, replace(u) { env.replaced = u; } };
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, v),
+  };
+  new Function('document', 'location', 'localStorage', tag[3])(document, location, localStorage);
+  return { cookies, replaced: env.replaced, stored: store.get('vb.lang') ?? null };
+}
+
+test('boot script: stored EN choice on a BG page syncs the vb_lang cookie BEFORE redirecting (no middleware loop)', () => {
+  // A visitor in Bulgaria who picked English before the cookie existed: the
+  // middleware sends them to /bg/ once; the boot script must write the cookie
+  // and go back, so the next English request passes the middleware.
+  const r = runBoot({ locale: 'bg', stored: 'en' });
+  assert.equal(r.replaced, '/stay/');
+  assert.equal(r.cookies.length, 1);
+  assert.match(r.cookies[0], /^vb_lang=en; Path=\/; Max-Age=31536000; SameSite=Lax; Secure$/);
+});
+
+test('boot script: ?lang= override stores the choice, writes the cookie, and redirects', () => {
+  const r = runBoot({ locale: 'en', search: '?lang=bg' });
+  assert.equal(r.stored, 'bg');
+  assert.match(r.cookies[0], /^vb_lang=bg;/);
+  assert.equal(r.replaced, '/bg/stay/');
+});
+
+test('boot script: stored choice matching the current page keeps the cookie in sync, no redirect', () => {
+  const r = runBoot({ locale: 'bg', stored: 'bg' });
+  assert.equal(r.replaced, null);
+  assert.match(r.cookies[0], /^vb_lang=bg;/);
+});
+
+test('boot script: no stored choice and no ?lang= → no cookie, no redirect', () => {
+  const r = runBoot({ locale: 'en' });
+  assert.deepEqual(r.cookies, []);
+  assert.equal(r.replaced, null);
+});
+
+test('boot script: an unknown stored or ?lang= value writes no cookie', () => {
+  assert.deepEqual(runBoot({ locale: 'en', stored: 'xx' }).cookies, []);
+  assert.deepEqual(runBoot({ locale: 'en', search: '?lang=xx' }).cookies, []);
+});
+
+test('boot script: Secure flag only over https (localhost preview is http)', () => {
+  assert.doesNotMatch(runBoot({ locale: 'bg', stored: 'bg', protocol: 'http:' }).cookies[0], /Secure/);
+});
+
+test('boot script: stored-choice redirect keeps the query string and hash (booking dates, offers)', () => {
+  // e.g. the first-visit middleware sent a visitor who chose English to
+  // /bg/enquiries/?offer=…; bouncing back must not drop the offer or dates.
+  const r = runBoot({ locale: 'bg', stored: 'en', search: '?offer=Summer&checkin=2027-06-10', hash: '#form' });
+  assert.equal(r.replaced, '/stay/?offer=Summer&checkin=2027-06-10#form');
+});
+
+test('boot script: ?lang= redirect keeps the other query params, drops lang=', () => {
+  assert.equal(runBoot({ locale: 'en', search: '?lang=bg' }).replaced, '/bg/stay/');
+  assert.equal(runBoot({ locale: 'en', search: '?lang=bg&checkin=2027-06-10' }).replaced, '/bg/stay/?checkin=2027-06-10');
+  assert.equal(runBoot({ locale: 'en', search: '?x=1&lang=bg&y=2', hash: '#h' }).replaced, '/bg/stay/?x=1&y=2#h');
+});
+
+test('boot script: query edge cases on redirect (rest())', () => {
+  // Every `lang` param is dropped on the ?lang= path, empty segments collapse.
+  assert.equal(runBoot({ locale: 'en', search: '?checkin=1&lang=bg&lang=en' }).replaced, '/bg/stay/?checkin=1');
+  assert.equal(runBoot({ locale: 'en', search: '?&&lang=bg&&x=1' }).replaced, '/bg/stay/?x=1');
+  // Stored-choice path keeps the query as-is (unknown lang values included).
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?lang=xx' }).replaced, '/bg/stay/?lang=xx');
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?lang&x=1' }).replaced, '/bg/stay/?lang&x=1');
+  // Hash-only and empty-? URLs.
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', hash: '#rates' }).replaced, '/bg/stay/#rates');
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?' }).replaced, '/bg/stay/');
+});
+
+test('boot script: prototype-ish ?lang= values are ignored (hasOwnProperty guard)', () => {
+  for (const v of ['__proto__', 'constructor', 'toString']) {
+    const r = runBoot({ locale: 'en', search: `?lang=${v}` });
+    assert.equal(r.replaced, null, v);
+    assert.deepEqual(r.cookies, [], v);
+  }
+});
+
 test('applyLocale: canonical + og:url + twitter:url rewritten per locale', () => {
   const src = [
     '<!doctype html><html><head>',

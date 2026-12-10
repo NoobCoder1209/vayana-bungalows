@@ -197,8 +197,9 @@ See its module docstring for the full contract — highlights:
 - Promotes `data-aria-current` (active) or `data-aria-switch`
   (inactive) to `aria-label` per segment. The plugin bakes both
   localized strings onto each segment via `data-i18n-attr` markers.
-- Click on the inactive segment writes `localStorage['vb.lang']` then
-  lets default anchor navigation follow the `href` to the mirror URL.
+- Click on the inactive segment writes `localStorage['vb.lang']` and the
+  `vb_lang` cookie (read by the first-visit middleware below), then lets
+  default anchor navigation follow the `href` to the mirror URL.
 - Click on the active segment is a no-op (preventDefault).
 - Cmd / Ctrl / Shift / Alt clicks and non-primary buttons open the
   target in a new tab and DO NOT persist to localStorage — the current
@@ -206,6 +207,23 @@ See its module docstring for the full contract — highlights:
 - Idempotent via `<html data-lang-init="1">` sentinel stamped AFTER
   successful wiring (so an early-return can be retried by a valid
   re-init on HMR / dynamic mount).
+
+### First-visit language (Cloudflare Pages middleware)
+
+`functions/_middleware.js` runs on Cloudflare before English pages are served
+(`public/_routes.json` keeps it off `/bg/*`, `/assets/*` and root files). A
+visitor with **no saved choice** and no `?lang=` is sent from an English page
+to its `/bg/` mirror (query string kept) when their browser lists Bulgarian
+(`Accept-Language`) **or** Cloudflare places them in Bulgaria
+(`request.cf.country === 'BG'`). Bulgarian pages are never redirected. An
+explicit choice — the pill, or `?lang=` — is stored in the `vb_lang` cookie
+(alongside `localStorage['vb.lang']`) and always wins. The decision is the
+pure, unit-tested `firstVisitRedirect()` in `edge/first-visit-locale.js`;
+`wrangler pages deploy` bundles `./functions` from the repo root.
+
+Local check: `worker/node_modules/.bin/wrangler pages dev dist
+--compatibility-date=2026-06-23` (the bundled local runtime rejects today's
+date). Locally `request.cf` reflects your real location.
 
 ### Boot-redirect script
 
@@ -215,9 +233,10 @@ parsed) and:
 
 1. Reads `?lang=<code>` from the URL. If the code matches any locale
    in the emitted `data-lang-urls` JSON map, writes it to localStorage
-   and redirects to that locale's mirror.
-2. Otherwise, reads `localStorage['vb.lang']`. If it names a different
-   locale than the currently-emitted one, redirects to that mirror.
+   and the `vb_lang` cookie, and redirects to that locale's mirror.
+2. Otherwise, reads `localStorage['vb.lang']`. If valid, mirrors it into
+   the `vb_lang` cookie; if it names a different locale than the
+   currently-emitted one, redirects to that mirror.
 3. Sets `<html data-i18n-redirecting="1">` before `location.replace()`
    so `lang.js` can distinguish "redirect in flight" from "committed
    navigation" (and clear the flag on successful boot).
