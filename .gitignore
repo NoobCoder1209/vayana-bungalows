@@ -26,3 +26,6 @@ worker/node_modules/
 
 # Local i18n scratch fragments (not for commit)
 .i18n-fragments/
+
+# Generated GitHub Pages redirect stubs (scripts/build-gh-redirects.mjs)
+gh-redirects/
