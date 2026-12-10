@@ -138,3 +138,51 @@ test('known bots / link-preview fetchers on a BG IP keep the English page', () =
 test('a duplicated vb_lang cookie still counts as a choice if any copy is valid', () => {
   assert.equal(decide({ country: 'BG', cookieHeader: 'vb_lang=xx; vb_lang=en' }), null);
 });
+
+// ── Re-review follow-ups ─────────────────────────────────────────────────
+
+test('real browsers and in-app browsers are never treated as bots', () => {
+  // Viber is the dominant messenger in Bulgaria; its and Telegram's in-app
+  // browsers (and phone brands like Cubot) must still get the redirect.
+  for (const ua of [
+    'Mozilla/5.0 (Linux; Android 13; CUBOT KINGKONG 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 Telegram-Android/10.5.0',
+    'Mozilla/5.0 (Linux; Android 14; SM-S918B; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 Viber/21.5.0.1',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 312.0.0',
+    'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/445.0]',
+    'Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/23.0 Chrome/115.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1',
+  ]) {
+    assert.equal(decide({ country: 'BG', userAgent: ua }), '/bg/', ua);
+  }
+});
+
+test('anchored bot list: crawlers and link-preview fetchers still match', () => {
+  for (const ua of [
+    'Viber/21.0', 'WhatsApp/2.23.20.0 A', 'TelegramBot (like TwitterBot)', 'facebookexternalhit/1.1',
+    'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+    'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+    'Mozilla/5.0 (compatible; YandexBot/3.0)', 'Mozilla/5.0 (compatible; AhrefsBot/7.0)',
+    'Mozilla/5.0 (compatible; Discordbot/2.0)', 'Slackbot-LinkExpanding 1.0', 'AdsBot-Google',
+  ]) {
+    assert.equal(decide({ country: 'BG', acceptLanguage: 'bg', userAgent: ua }), null, ua);
+  }
+});
+
+test('Sec-Fetch-Site: only same-origin is internal; same-site counts as an arrival', () => {
+  // same-site = a sibling subdomain. www 301s to the apex before any page is
+  // served, and internal links are all relative, so a same-site navigation is
+  // never a click within this site — treat it as arriving.
+  assert.equal(decide({ country: 'BG', secFetchSite: 'same-site' }), '/bg/');
+  assert.equal(decide({ country: 'BG', secFetchSite: 'SAME-ORIGIN' }), null, 'case-insensitive');
+  // A www Referer can't come from a served page (www only redirects): arrival.
+  assert.equal(decide({ country: 'BG', secFetchSite: null, referer: 'https://www.vayanadimare.com/' }), '/bg/');
+});
+
+test('only a valid ?lang= (en/bg, matching the boot script) suppresses the redirect', () => {
+  assert.equal(decide({ country: 'BG', search: '?lang=en' }), null);
+  assert.equal(decide({ country: 'BG', search: '?x=1&lang=bg' }), null);
+  assert.equal(decide({ country: 'BG', search: '?lang=xx' }), '/bg/?lang=xx', 'boot script ignores xx too');
+  assert.equal(decide({ country: 'BG', search: '?xlang=en' }), '/bg/?xlang=en');
+});

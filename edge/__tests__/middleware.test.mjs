@@ -9,10 +9,11 @@ import { onRequest } from '../../functions/_middleware.js';
 const NEXT = Symbol('next');
 
 function call({ url = 'https://vayanadimare.com/stay/', method = 'GET', headers = {}, cf } = {}) {
-  const request = new Request(url, {
-    method,
-    headers: { 'accept-language': 'en-US', 'sec-fetch-site': 'cross-site', 'user-agent': 'Mozilla/5.0', ...headers },
-  });
+  // A header set to null is OMITTED (not sent empty) — e.g. older Safari has
+  // no Sec-Fetch-Site at all, so the adapter sees h.get() === null.
+  const merged = { 'accept-language': 'en-US', 'sec-fetch-site': 'cross-site', 'user-agent': 'Mozilla/5.0', ...headers };
+  const sent = Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== null));
+  const request = new Request(url, { method, headers: sent });
   if (cf !== undefined) Object.defineProperty(request, 'cf', { value: cf });
   let nextCalls = 0;
   const context = { request, next: () => { nextCalls += 1; return NEXT; } };
@@ -42,7 +43,7 @@ test('internal navigation (Sec-Fetch-Site: same-origin) passes through to the pa
 
 test('older-Safari internal navigation (no Sec-Fetch-Site, same-host Referer) passes through', async () => {
   const c = call({
-    headers: { 'sec-fetch-site': '', referer: 'https://vayanadimare.com/bg/stay/' },
+    headers: { 'sec-fetch-site': null, referer: 'https://vayanadimare.com/bg/stay/' },
     cf: { country: 'BG' },
   });
   assert.equal(await c.result, NEXT);
@@ -66,4 +67,15 @@ test('non-GET/HEAD requests always pass through untouched', async () => {
 test('HEAD is treated like GET (redirect decision applies)', async () => {
   const res = await call({ method: 'HEAD', cf: { country: 'BG' } }).result;
   assert.equal(res.status, 302);
+});
+
+test('no Sec-Fetch-Site and no Referer (header truly absent) → treated as arriving', async () => {
+  const res = await call({ headers: { 'sec-fetch-site': null }, cf: { country: 'BG' } }).result;
+  assert.equal(res.status, 302);
+});
+
+test('request.cf absent + Bulgarian browser → still redirects on Accept-Language alone', async () => {
+  const res = await call({ headers: { 'accept-language': 'bg' } }).result;
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/bg/stay/');
 });

@@ -61,8 +61,12 @@ function chosenLocale(cookieHeader) {
 // Sec-Fetch-Site: same-origin. Older Safari (< 16.4) doesn't send it, so fall
 // back to a Referer on the same host (the default referrer policy sends at
 // least the origin for same-origin navigations).
+// Only 'same-origin' is internal. 'same-site' (a sibling subdomain) counts as
+// arriving: www 301s to the apex before any page is served, *.pages.dev
+// preview hosts are separate copies, and every internal link is relative — so
+// a same-site navigation is never a click within this site.
 function isInternalNavigation(secFetchSite, referer, host) {
-  if (secFetchSite) return secFetchSite === 'same-origin';
+  if (secFetchSite) return secFetchSite.toLowerCase() === 'same-origin';
   if (!referer || !host) return false;
   try {
     return new URL(referer).host === host;
@@ -73,7 +77,23 @@ function isInternalNavigation(secFetchSite, referer, host) {
 
 // Crawlers and link-preview fetchers (Viber/WhatsApp previews run from the
 // sharer's phone, so they carry a BG IP) must see the page that was linked.
-const BOT_UA = /bot\b|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|viber|telegram|embedly|discord|slack/i;
+// ANCHORED to the fetchers' own UA strings: a loose /bot|viber|telegram/
+// would also match real people — the Cubot phone brand, and the in-app
+// browsers of Viber (dominant in Bulgaria) and Telegram, which append
+// "Viber/x" / "Telegram-Android/x" to an ordinary Mozilla WebView UA. Missing
+// a bot here is harmless (bots rarely send Accept-Language, which is already
+// required); matching a person would silently cancel the feature for them.
+const BOT_UA = new RegExp([
+  '^(?:WhatsApp|Viber)/', // preview fetchers: the bare product UA, not the in-app WebView
+  'TelegramBot', 'facebookexternalhit', 'Slackbot', 'Discordbot', 'AdsBot-Google',
+  'Skypeuripreview', 'Embedly', 'Google-InspectionTool', 'GoogleOther',
+  '\\b(?:google|bing|yandex|duckduck|apple|ahrefs|semrush|petal|gpt|claude|linkedin|twitter|baidu|mj12|dot|seznam)bot\\b',
+].join('|'), 'i');
+
+// ?lang= values the boot script actually honours. Anything else (?lang=xx,
+// ?LANG=en) is ignored there, so it must not suppress the redirect here
+// either — the two sides agree.
+const LANG_OVERRIDE = /(?:^\?|&)lang=(?:en|bg)(?:&|$)/;
 
 // English directory-form pages only: '/', '/stay/', '/enquiries/thanks/'.
 // Excludes the /bg/ mirror and any file path (assets, favicons, sitemap,
@@ -99,7 +119,7 @@ export function firstVisitRedirect({
   if (!isEnglishPage(pathname)) return null;
   if (isInternalNavigation(secFetchSite, referer, host)) return null;
   if (chosenLocale(cookieHeader)) return null;
-  if (/[?&]lang=/.test(search || '')) return null;
+  if (LANG_OVERRIDE.test(search || '')) return null;
   if (!acceptLanguage) return null; // not a browser (crawler, preview fetcher)
   if (userAgent && BOT_UA.test(userAgent)) return null;
   const wantsBulgarian = country === 'BG' || acceptsBulgarian(acceptLanguage);

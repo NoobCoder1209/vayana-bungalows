@@ -617,6 +617,26 @@ test('boot script: ?lang= redirect keeps the other query params, drops lang=', (
   assert.equal(runBoot({ locale: 'en', search: '?x=1&lang=bg&y=2', hash: '#h' }).replaced, '/bg/stay/?x=1&y=2#h');
 });
 
+test('boot script: query edge cases on redirect (rest())', () => {
+  // Every `lang` param is dropped on the ?lang= path, empty segments collapse.
+  assert.equal(runBoot({ locale: 'en', search: '?checkin=1&lang=bg&lang=en' }).replaced, '/bg/stay/?checkin=1');
+  assert.equal(runBoot({ locale: 'en', search: '?&&lang=bg&&x=1' }).replaced, '/bg/stay/?x=1');
+  // Stored-choice path keeps the query as-is (unknown lang values included).
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?lang=xx' }).replaced, '/bg/stay/?lang=xx');
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?lang&x=1' }).replaced, '/bg/stay/?lang&x=1');
+  // Hash-only and empty-? URLs.
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', hash: '#rates' }).replaced, '/bg/stay/#rates');
+  assert.equal(runBoot({ locale: 'en', stored: 'bg', search: '?' }).replaced, '/bg/stay/');
+});
+
+test('boot script: prototype-ish ?lang= values are ignored (hasOwnProperty guard)', () => {
+  for (const v of ['__proto__', 'constructor', 'toString']) {
+    const r = runBoot({ locale: 'en', search: `?lang=${v}` });
+    assert.equal(r.replaced, null, v);
+    assert.deepEqual(r.cookies, [], v);
+  }
+});
+
 test('applyLocale: canonical + og:url + twitter:url rewritten per locale', () => {
   const src = [
     '<!doctype html><html><head>',
