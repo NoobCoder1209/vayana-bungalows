@@ -249,10 +249,13 @@ calendar knows which nights are taken *without* any live call at page load.
 
 - A night N is taken when Check-in ≤ N < Check-out: the check-out day stays free
   for the next arrival.
-- **Status (column B) is ignored** — any row with a bungalow and both dates
-  blocks. Clear or delete a cancelled booking's row to free its dates.
-- A malformed row (missing/impossible date, unknown bungalow, header moved)
-  fails the run, so the live calendar keeps its last good state.
+- **Status (column B) decides.** These block the dates: Inquiry, Proposal sent,
+  Awaiting deposit, Confirmed, Upcoming, Checked in, Completed. These leave them
+  free: Declined, Cancelled, Refunded, Deposit kept, Partial refund, or a blank
+  status. Any other status fails the run (the list lives in
+  `scripts/fetch-bookings.mjs` — add new statuses there).
+- A malformed blocking row (missing/impossible date, unknown bungalow) or a
+  moved header fails the run, so the live calendar keeps its last good state.
 - The spreadsheet ID is set in `deploy.yml` and `refresh-bookings.yml`; the
   service account `arapq-sheets-reader` needs Viewer on it.
 

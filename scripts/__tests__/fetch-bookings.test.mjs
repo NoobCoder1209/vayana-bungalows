@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBookingsTab, BUNGALOWS } from '../fetch-bookings.mjs';
+import { parseBookingsTab, BUNGALOWS, BLOCKING_STATUSES, FREE_STATUSES } from '../fetch-bookings.mjs';
 
 // parseBookingsTab(grid, todayUtc) reads the 2027 spreadsheet's single
 // "Bookings" tab (A No. · B Status · C Bungalow · D Check-in · E Check-out,
 // header on row 1, bookings from row 2, dates DD.MM.YYYY) into
 // { bungalows: { B1|B2|B3: { unavailable: ISO[], checkIn: ISO[] } }, ... }.
-// Status is NOT used: any row with a bungalow and both dates blocks its nights.
+// Status decides: a blocking status (Inquiry … Completed) greys out the nights,
+// a free one (Declined … Partial refund, or blank) leaves them available, and
+// any other status fails the run.
 
 // A fixed "today" so the past/future filter is deterministic (2027-06-01 UTC).
 const TODAY = new Date(Date.UTC(2027, 5, 1));
@@ -43,11 +45,47 @@ test('each booking goes only to its own bungalow', () => {
   assert.deepEqual(r.bungalows.B3.unavailable, ['2027-07-03', '2027-07-04']);
 });
 
-test('status is ignored: any status (even Cancelled or blank) blocks', () => {
-  for (const status of ['Confirmed', 'Cancelled', '', 'Inquiry']) {
+test('the status lists are exactly the owner\'s', () => {
+  assert.deepEqual([...BLOCKING_STATUSES], [
+    'inquiry', 'proposal sent', 'awaiting deposit', 'confirmed', 'upcoming', 'checked in', 'completed',
+  ]);
+  assert.deepEqual([...FREE_STATUSES], ['declined', 'cancelled', 'refunded', 'deposit kept', 'partial refund', '']);
+});
+
+test('every blocking status greys out the nights', () => {
+  for (const status of ['Inquiry', 'Proposal sent', 'Awaiting deposit', 'Confirmed', 'Upcoming', 'Checked in', 'Completed']) {
     const r = parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', status)), TODAY);
-    assert.deepEqual(r.bungalows.B1.unavailable, ['2027-09-05', '2027-09-06'], `status "${status}"`);
+    assert.deepEqual(r.bungalows.B1.unavailable, ['2027-09-05', '2027-09-06'], status);
+    assert.equal(r.blocked, 1, status);
   }
+});
+
+test('every free status (and a blank status) leaves the dates available', () => {
+  for (const status of ['Declined', 'Cancelled', 'Refunded', 'Deposit kept', 'Partial refund', '']) {
+    const r = parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', status)), TODAY);
+    assert.deepEqual(r.bungalows.B1, { unavailable: [], checkIn: [] }, `status "${status}"`);
+    assert.equal(r.skippedFree, 1, `status "${status}"`);
+  }
+});
+
+test('a free-status row is not validated (an old cancelled row with odd dates cannot break the run)', () => {
+  const r = parseBookingsTab(grid(row('B9', 'tbc', '', 'Cancelled')), TODAY);
+  assert.equal(r.skippedFree, 1);
+});
+
+test('status matching ignores case and extra spaces', () => {
+  const r = parseBookingsTab(grid(
+    row('B1', '05.09.2027', '07.09.2027', '  checked   IN '),
+    row('B2', '05.09.2027', '07.09.2027', 'CANCELLED'),
+  ), TODAY);
+  assert.deepEqual(r.bungalows.B1.unavailable, ['2027-09-05', '2027-09-06']);
+  assert.deepEqual(r.bungalows.B2.unavailable, []);
+});
+
+test('an unknown status fails loudly with the row number (never guessed)', () => {
+  assert.throws(() => parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', 'Tentative')), TODAY),
+    /row 2.*unknown Status "Tentative"/);
+  assert.throws(() => parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', 'Confirmd')), TODAY), /Confirmd/);
 });
 
 test('bookings in the same bungalow merge; output is sorted and de-duplicated', () => {

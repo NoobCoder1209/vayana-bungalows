@@ -14,13 +14,17 @@
 //
 // Source: one tab for all three bungalows, header on row 1, bookings from row 2:
 //   A  No.        booking number (ignored)
-//   B  Status     IGNORED — every row with a bungalow and both dates blocks
+//   B  Status     decides whether the row blocks (see BLOCKING_STATUSES /
+//                 FREE_STATUSES below); any other value fails the run
 //   C  Bungalow   B1 / B2 / B3
 //   D  Check-in   DD.MM.YYYY
 //   E  Check-out  DD.MM.YYYY
 //   F… Nights, names, amounts (ignored — the dates decide)
 //
 // Availability rule:
+//   - Only rows with a BLOCKING status grey out dates. Rows with a FREE status
+//     (incl. a blank status) are ignored entirely — not even validated, so an
+//     old cancelled row with odd dates can't break the run.
 //   - A night N is occupied when Check-in <= N < Check-out: the check-in day
 //     is the first night, the check-out day itself stays AVAILABLE (the next
 //     guest can arrive that day).
@@ -28,8 +32,8 @@
 //     pre-formatted blank rows with FALSE checkboxes).
 //   - Past dates (before today) are filtered out; flatpickr also blocks past
 //     days via minDate, so there's no point shipping them.
-//   - Anything malformed (header moved, missing/impossible date, check-out not
-//     after check-in, unknown bungalow) FAILS the run, so the live site keeps
+//   - Anything malformed (header moved, unknown status, missing/impossible date,
+//     check-out not after check-in, unknown bungalow) FAILS the run, so the live site keeps
 //     its last good calendar instead of publishing wrong availability.
 
 import { promises as fs } from 'node:fs';
@@ -44,15 +48,26 @@ const DRY_RUN = process.argv.includes('--dry-run');
 const OUT_PATH = path.join(process.cwd(), 'public/assets/data/bookings.json');
 
 export const BUNGALOWS = ['B1', 'B2', 'B3'];
+
+// Status (column B) → does the booking hold its dates? Compared lower-cased
+// with spaces collapsed. The owner's lists — a status on neither list FAILS
+// the run (a typo or a newly added status is never guessed either way).
+export const BLOCKING_STATUSES = new Set([
+  'inquiry', 'proposal sent', 'awaiting deposit', 'confirmed', 'upcoming', 'checked in', 'completed',
+]);
+export const FREE_STATUSES = new Set([
+  'declined', 'cancelled', 'refunded', 'deposit kept', 'partial refund', '',
+]);
 const BOOKINGS_TAB = 'Bookings';
 const BOOKINGS_RANGE = `'${BOOKINGS_TAB}'!A:E`;
 
 // Column indices (0-based) in the Bookings tab.
+const COL_STATUS = 1;   // B
 const COL_BUNGALOW = 2; // C
 const COL_CHECKIN = 3;  // D
 const COL_CHECKOUT = 4; // E
 // Expected header labels (compared case- and space-insensitively).
-const EXPECTED_HEADER = { [COL_BUNGALOW]: 'BUNGALOW', [COL_CHECKIN]: 'CHECK-IN', [COL_CHECKOUT]: 'CHECK-OUT' };
+const EXPECTED_HEADER = { [COL_STATUS]: 'STATUS', [COL_BUNGALOW]: 'BUNGALOW', [COL_CHECKIN]: 'CHECK-IN', [COL_CHECKOUT]: 'CHECK-OUT' };
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -169,9 +184,11 @@ export function parseBookingsTab(grid, todayUtc = null) {
   let scanned = 0;
   let blocked = 0;
   let skippedEmpty = 0;
+  let skippedFree = 0;
 
   for (let r = 1; r < grid.length; r++) {
     const row = grid[r] || [];
+    const status = String(row[COL_STATUS] ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
     const bungalowRaw = String(row[COL_BUNGALOW] ?? '').trim();
     const checkInRaw = String(row[COL_CHECKIN] ?? '').trim();
     const checkOutRaw = String(row[COL_CHECKOUT] ?? '').trim();
@@ -182,6 +199,16 @@ export function parseBookingsTab(grid, todayUtc = null) {
       continue;
     }
     scanned++;
+
+    if (FREE_STATUSES.has(status)) {
+      skippedFree++;
+      continue;
+    }
+    if (!BLOCKING_STATUSES.has(status)) {
+      // Echo only the status (a fixed vocabulary), never names or other cells —
+      // this message lands in the public Actions log.
+      throw new Error(`${ctx}: unknown Status "${String(row[COL_STATUS]).trim()}" (not on the blocking or free list).`);
+    }
 
     if (!bungalowRaw) throw new Error(`${ctx}: has dates but no Bungalow.`);
     const key = bungalowRaw.toUpperCase();
@@ -209,7 +236,7 @@ export function parseBookingsTab(grid, todayUtc = null) {
     unavailable: [...sets[k].unavailable].sort(),
     checkIn: [...sets[k].checkIn].sort(),
   }]));
-  return { bungalows, scanned, blocked, skippedEmpty };
+  return { bungalows, scanned, blocked, skippedEmpty, skippedFree };
 }
 
 async function main() {
@@ -230,7 +257,10 @@ async function main() {
   info(`  grid is ${grid.length} rows`);
 
   const r = parseBookingsTab(grid);
-  info(`  parsed ${r.scanned} booking(s), ${r.blocked} current/future, ${r.skippedEmpty} blank row(s)`);
+  info(
+    `  parsed ${r.scanned} booking(s): ${r.blocked} blocking current/future, ` +
+    `${r.skippedFree} with a free status, ${r.skippedEmpty} blank row(s)`,
+  );
 
   const out = {
     generatedAt: new Date().toISOString(),
