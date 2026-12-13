@@ -52,7 +52,10 @@ jobs:
 
       - name: Fetch bookings from Google Sheets
         env:
-          SPREADSHEET_ID: ${{ vars.SPREADSHEET_ID }}
+          # The 2027 spreadsheet ("Vayana | Calendar 2027"), Bookings tab. Not a
+          # secret — it is useless without the service account's access. The
+          # old repo variable vars.SPREADSHEET_ID (2026 sheet) is no longer read.
+          SPREADSHEET_ID: 1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU
           GOOGLE_SHEETS_KEY: ${{ secrets.GOOGLE_SHEETS_KEY }}
         run: |
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then

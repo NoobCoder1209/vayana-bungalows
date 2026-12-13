@@ -1,160 +1,124 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReservationTable } from '../fetch-bookings.mjs';
+import { parseBookingsTab, BUNGALOWS } from '../fetch-bookings.mjs';
 
-// parseReservationTable(grid, tabLabel, todayUtc) turns a reservation grid into
-// { unavailable: ISO[], checkIn: ISO[], ... }. Columns (0-based): AG=32 №,
-// AJ=35 Статус, AK=36 CHECK IN, AL=37 CHECK OUT. Header on row index 9
-// (HEADER_ROW 10), data from row index 10 (FIRST_DATA_ROW 11). Dates DD-MM-YYYY.
-//
-// These lock the availability rule after the fix that made "Completed" a
-// BLOCKING status (a Completed but FUTURE stay must grey out the calendar; a
-// genuinely-past Completed stay must not) — the exact 26B-105 discrepancy.
+// parseBookingsTab(grid, todayUtc) reads the 2027 spreadsheet's single
+// "Bookings" tab (A No. · B Status · C Bungalow · D Check-in · E Check-out,
+// header on row 1, bookings from row 2, dates DD.MM.YYYY) into
+// { bungalows: { B1|B2|B3: { unavailable: ISO[], checkIn: ISO[] } }, ... }.
+// Status is NOT used: any row with a bungalow and both dates blocks its nights.
 
-// A fixed "today" so the past/future filter is deterministic (2026-08-01 UTC).
-const TODAY = new Date(Date.UTC(2026, 7, 1));
+// A fixed "today" so the past/future filter is deterministic (2027-06-01 UTC).
+const TODAY = new Date(Date.UTC(2027, 5, 1));
 
-// Build a grid: header at index 9, then reservation rows. Each res is
-// [status, checkin, checkout] placed at AJ/AK/AL with an id at AG.
-function grid(reservations) {
-  const rows = [];
-  const header = [];
-  header[36] = 'CHECK IN';
-  header[37] = 'CHECK OUT';
-  rows[9] = header;
-  reservations.forEach((res, i) => {
-    const row = [];
-    row[32] = `26B-1${String(i).padStart(2, '0')}`;
-    row[35] = res.status;
-    row[36] = res.checkin;
-    row[37] = res.checkout;
-    rows[10 + i] = row;
-  });
-  return rows;
-}
+const HEADER = ['No.', 'Status', 'Bungalow', 'Check-in', 'Check-out', 'Nights', 'First name'];
 
-test('Completed + FUTURE stay now blocks the calendar (the 26B-105 fix)', () => {
-  // 17-08-2026 → 23-08-2026, Completed. Nights 17..22 must be unavailable; the
-  // 23rd (checkout) stays available for the next arrival.
-  const r = parseReservationTable(
-    grid([{ status: 'Completed', checkin: '17-08-2026', checkout: '23-08-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, [
-    '2026-08-17', '2026-08-18', '2026-08-19', '2026-08-20', '2026-08-21', '2026-08-22',
+// Build a grid: header row, then one row per booking [no, status, bungalow, in, out].
+const grid = (...bookings) => [HEADER, ...bookings];
+const row = (bungalow, checkin, checkout, status = 'Confirmed', no = '27B-201') =>
+  [no, status, bungalow, checkin, checkout, '7', 'Петя'];
+
+test('the three bungalow keys are B1, B2, B3', () => {
+  assert.deepEqual(BUNGALOWS, ['B1', 'B2', 'B3']);
+});
+
+test('a booking blocks check-in .. check-out − 1; the check-out day stays free', () => {
+  const r = parseBookingsTab(grid(row('B2', '03.07.2027', '10.07.2027')), TODAY);
+  assert.deepEqual(r.bungalows.B2.unavailable, [
+    '2027-07-03', '2027-07-04', '2027-07-05', '2027-07-06', '2027-07-07', '2027-07-08', '2027-07-09',
   ]);
-  assert.ok(!r.unavailable.includes('2026-08-23'), 'checkout day is available');
+  assert.ok(!r.bungalows.B2.unavailable.includes('2027-07-02'), 'day before check-in is free');
+  assert.ok(!r.bungalows.B2.unavailable.includes('2027-07-10'), 'check-out day is free');
+  assert.deepEqual(r.bungalows.B2.checkIn, ['2027-07-03']);
   assert.equal(r.blocked, 1);
 });
 
-test('Completed + PAST stay does NOT block (dropped by the past-date filter)', () => {
-  // Ended 30-06-2026, before TODAY (01-08-2026) → fully filtered out.
-  const r = parseReservationTable(
-    grid([{ status: 'Completed', checkin: '15-06-2026', checkout: '30-06-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, []);
+test('each booking goes only to its own bungalow', () => {
+  const r = parseBookingsTab(grid(
+    row('B2', '03.07.2027', '05.07.2027'),
+    row('B3', '03.07.2027', '05.07.2027', 'Confirmed', '27B-301'),
+  ), TODAY);
+  assert.deepEqual(r.bungalows.B1, { unavailable: [], checkIn: [] });
+  assert.deepEqual(r.bungalows.B2.unavailable, ['2027-07-03', '2027-07-04']);
+  assert.deepEqual(r.bungalows.B3.unavailable, ['2027-07-03', '2027-07-04']);
 });
 
-test('Confirmed future stay still blocks (unchanged)', () => {
-  const r = parseReservationTable(
-    grid([{ status: 'Confirmed', checkin: '05-09-2026', checkout: '08-09-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, ['2026-09-05', '2026-09-06', '2026-09-07']);
+test('status is ignored: any status (even Cancelled or blank) blocks', () => {
+  for (const status of ['Confirmed', 'Cancelled', '', 'Inquiry']) {
+    const r = parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', status)), TODAY);
+    assert.deepEqual(r.bungalows.B1.unavailable, ['2027-09-05', '2027-09-06'], `status "${status}"`);
+  }
 });
 
-test('Cancelled / unknown status is ignored (non-blocking)', () => {
-  const r = parseReservationTable(
-    grid([{ status: 'Cancelled', checkin: '05-09-2026', checkout: '08-09-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, []);
-  assert.equal(r.skippedOther, 1);
+test('bookings in the same bungalow merge; output is sorted and de-duplicated', () => {
+  const r = parseBookingsTab(grid(
+    row('B1', '10.08.2027', '12.08.2027'),
+    row('B1', '01.08.2027', '03.08.2027'),
+    row('B1', '11.08.2027', '13.08.2027'),
+  ), TODAY);
+  assert.deepEqual(r.bungalows.B1.unavailable, [
+    '2027-08-01', '2027-08-02', '2027-08-10', '2027-08-11', '2027-08-12',
+  ]);
+  assert.deepEqual(r.bungalows.B1.checkIn, ['2027-08-01', '2027-08-10', '2027-08-11']);
 });
 
-test('a stay spanning today keeps only the future nights', () => {
-  // 28-07-2026 → 03-08-2026, Ongoing. TODAY is 01-08. Past nights 28-31 Jul
-  // drop; 01,02 Aug (>= today) remain (03 Aug is checkout → available).
-  const r = parseReservationTable(
-    grid([{ status: 'Ongoing', checkin: '28-07-2026', checkout: '03-08-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, ['2026-08-01', '2026-08-02']);
+test('blank rows (no bungalow, no dates — e.g. only FALSE checkboxes) are skipped', () => {
+  const blank = ['', '', '', '', '', '', '', '', '', '', 'FALSE', '', 'FALSE'];
+  const r = parseBookingsTab(grid(row('B2', '03.07.2027', '05.07.2027'), blank, [], blank), TODAY);
+  assert.equal(r.blocked, 1);
+  assert.equal(r.skippedEmpty, 3);
 });
 
-// ── T-02: coverage for the previously-untested paths ──────────────────────
-
-test('validateHeader throws when the AK/AL header labels have moved', () => {
-  // Header row present but the CHECK IN / CHECK OUT columns are wrong — the
-  // reservation table layout changed and we must fail loudly, not silently
-  // mis-read every row.
-  const rows = [];
-  rows[9] = []; // header row with no CHECK IN / CHECK OUT labels
-  assert.throws(
-    () => parseReservationTable(rows, 'B1 2026', TODAY),
-    /reservation table layout has changed/i,
-  );
+test('past stays drop out; a stay spanning today keeps only today onwards', () => {
+  const r = parseBookingsTab(grid(
+    row('B1', '20.05.2027', '25.05.2027'),   // fully past
+    row('B2', '29.05.2027', '03.06.2027'),   // spans today (01.06)
+    row('B3', '25.05.2027', '01.06.2027'),   // ends exactly today → dropped
+  ), TODAY);
+  assert.deepEqual(r.bungalows.B1.unavailable, []);
+  assert.deepEqual(r.bungalows.B2.unavailable, ['2027-06-01', '2027-06-02']);
+  assert.deepEqual(r.bungalows.B2.checkIn, [], 'check-in was in the past');
+  assert.deepEqual(r.bungalows.B3.unavailable, []);
+  assert.equal(r.blocked, 1, 'only the stay spanning today counts as current/future');
 });
 
-test('parseDmy rejects a malformed date string', () => {
-  assert.throws(
-    () => parseReservationTable(
-      grid([{ status: 'Confirmed', checkin: '2026/09/05', checkout: '08-09-2026' }]),
-      'B1 2026', TODAY,
-    ),
-    /expected DD-MM-YYYY/i,
-  );
+test('a stay checking in exactly today blocks from today (check-in day recorded)', () => {
+  const r = parseBookingsTab(grid(row('B1', '01.06.2027', '03.06.2027')), TODAY);
+  assert.deepEqual(r.bungalows.B1.unavailable, ['2027-06-01', '2027-06-02']);
+  assert.deepEqual(r.bungalows.B1.checkIn, ['2027-06-01']);
 });
 
-test('parseDmy rejects an impossible calendar date (31-02-2026)', () => {
-  assert.throws(
-    () => parseReservationTable(
-      grid([{ status: 'Confirmed', checkin: '31-02-2026', checkout: '05-03-2026' }]),
-      'B1 2026', TODAY,
-    ),
-    /not a real calendar date/i,
-  );
+test('dates written DD-MM-YYYY are accepted too; spaces around values are ignored', () => {
+  const r = parseBookingsTab(grid(row(' b2 ', ' 03-07-2027 ', '05.07.2027')), TODAY);
+  assert.deepEqual(r.bungalows.B2.unavailable, ['2027-07-03', '2027-07-04']);
 });
 
-test('a blocking row missing one date throws (CHECK IN or CHECK OUT blank)', () => {
-  assert.throws(
-    () => parseReservationTable(
-      grid([{ status: 'Confirmed', checkin: '05-09-2026', checkout: '' }]),
-      'B1 2026', TODAY,
-    ),
-    /missing CHECK IN or CHECK OUT/i,
-  );
+test('header check: fails loudly if Bungalow / Check-in / Check-out are not in C / D / E', () => {
+  const moved = [['No.', 'Status', 'Check-in', 'Check-out', 'Bungalow'], row('B2', '03.07.2027', '05.07.2027')];
+  assert.throws(() => parseBookingsTab(moved, TODAY), /header/i);
+  assert.throws(() => parseBookingsTab([], TODAY), /header/i);
+  // Case and spacing in the labels don't matter.
+  const loose = [[' no. ', 'status', ' BUNGALOW', 'check-in ', 'CHECK-OUT'], row('B2', '03.07.2027', '05.07.2027')];
+  assert.equal(parseBookingsTab(loose, TODAY).blocked, 1);
 });
 
-test('checkout not after checkin throws (reversed / equal dates)', () => {
-  assert.throws(
-    () => parseReservationTable(
-      grid([{ status: 'Confirmed', checkin: '08-09-2026', checkout: '05-09-2026' }]),
-      'B1 2026', TODAY,
-    ),
-    /is not after CHECK IN/i,
-  );
+test('a row with a bungalow but a missing date fails loudly (row number in the message)', () => {
+  assert.throws(() => parseBookingsTab(grid(row('B2', '03.07.2027', '')), TODAY), /row 2/);
+  assert.throws(() => parseBookingsTab(grid(row('B2', '', '05.07.2027')), TODAY), /row 2/);
 });
 
-test('Completed stay ending EXACTLY today is dropped (end <= today, boundary)', () => {
-  // Checkout on TODAY (01-08-2026). end.dt <= todayUtc → fully filtered out;
-  // nothing is unavailable. Guards the exact past/future boundary.
-  const r = parseReservationTable(
-    grid([{ status: 'Completed', checkin: '28-07-2026', checkout: '01-08-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, []);
-  assert.equal(r.blocked, 0);
+test('dates without a bungalow, or an unknown bungalow, fail loudly', () => {
+  assert.throws(() => parseBookingsTab(grid(row('', '03.07.2027', '05.07.2027')), TODAY), /row 2.*bungalow/i);
+  assert.throws(() => parseBookingsTab(grid(row('B4', '03.07.2027', '05.07.2027')), TODAY), /B4/);
 });
 
-test('a stay checking in exactly today blocks from today (checkIn day recorded)', () => {
-  // CHECK IN on TODAY (01-08) → 04-08 checkout. start.dt >= todayUtc so the
-  // arrival day is recorded in checkIn, and 01..03 Aug are unavailable.
-  const r = parseReservationTable(
-    grid([{ status: 'Confirmed', checkin: '01-08-2026', checkout: '04-08-2026' }]),
-    'B1 2026', TODAY,
-  );
-  assert.deepEqual(r.unavailable, ['2026-08-01', '2026-08-02', '2026-08-03']);
-  assert.deepEqual(r.checkIn, ['2026-08-01']);
+test('malformed or impossible dates fail loudly', () => {
+  for (const bad of ['2027-07-03', '3.7.27', '31.02.2027', '03/07/2027', 'soon']) {
+    assert.throws(() => parseBookingsTab(grid(row('B1', bad, '05.07.2027')), TODAY), /date/i, bad);
+  }
+});
+
+test('check-out not after check-in fails loudly (reversed / equal dates)', () => {
+  assert.throws(() => parseBookingsTab(grid(row('B1', '05.07.2027', '03.07.2027')), TODAY), /not after/);
+  assert.throws(() => parseBookingsTab(grid(row('B1', '05.07.2027', '05.07.2027')), TODAY), /not after/);
 });
