@@ -16,7 +16,18 @@ const env = {
   GSHEETS_SHEET_ID: 'SHEET',
   GSHEETS_OFFERS_TAB: 'Offers',
   GSHEETS_SA_JSON: FAKE_SA,
+  PRICES_SHEET_ID: 'PRICES',
+  PRICES_TAB: 'Prices & Targets',
 };
+
+// The Worker reads offers from GSHEETS_SHEET_ID and the seasonal rates from
+// PRICES_SHEET_ID (two values.get calls). Route a mocked Sheets URL to the
+// matching fixture. `bandRows === undefined` simulates a response with no
+// `values` key (Sheets' shape for an empty range).
+function sheetsJson(u, offerRows, bandRows) {
+  const values = u.includes('/spreadsheets/PRICES/') ? bandRows : offerRows;
+  return new Response(JSON.stringify(values === undefined ? {} : { values }), { status: 200 });
+}
 
 // Known serials (Sheets epoch 1899-12-30): 46204 = 2026-07-01, 46213 = 2026-07-10.
 // Offer window 2026-07-01..2026-07-10 (9 nights). Type 2, Mid €100, min 9, paid 6, free 3.
@@ -53,7 +64,7 @@ function withMockedSheets(valuesOrThrow, run) {
     }
     if (u.includes('sheets.googleapis.com')) {
       if (valuesOrThrow === 'ERR') return new Response('nope', { status: 500 });
-      return new Response(JSON.stringify({ valueRanges: [{ values: valuesOrThrow }, { values: BAND_ROWS }] }), { status: 200 });
+      return sheetsJson(u, valuesOrThrow, BAND_ROWS);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -151,7 +162,7 @@ test('POST /price: no offer + EMPTY rate-band table → 502 (retryable), never a
     }
     if (u.includes('sheets.googleapis.com')) {
       // Offers present, band range present-but-empty (→ parseRateBands → []).
-      return new Response(JSON.stringify({ valueRanges: [{ values: [OFFER_T2] }, { values: [] }] }), { status: 200 });
+      return sheetsJson(u, [OFFER_T2], []);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -212,7 +223,7 @@ function withSepSheets(bandRows, run, offerRows = [SEP_OFFER]) {
       return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
     }
     if (u.includes('sheets.googleapis.com')) {
-      return new Response(JSON.stringify({ valueRanges: [{ values: offerRows }, { values: bandRows }] }), { status: 200 });
+      return sheetsJson(u, offerRows, bandRows);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -292,7 +303,7 @@ function withCountingSheets(values, run) {
       // Non-empty bands so the cache actually warms — getCachedData refuses to
       // cache a zero-band read (see the self-heal test below), which would
       // otherwise make every call re-read and defeat these cache assertions.
-      return new Response(JSON.stringify({ valueRanges: [{ values }, { values: BAND_ROWS }] }), { status: 200 });
+      return sheetsJson(u, values, BAND_ROWS);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -307,7 +318,7 @@ test('POST /price: second call within 60s serves offers from cache (no extra she
     const afterFirst = hits();
     await worker.fetch(priceReq({ checkin: '2026-07-01', checkout: '2026-07-10' }), env, {});
     assert.equal(hits(), afterFirst, 'second /price call must not re-hit the sheet (cache warm)');
-    assert.equal(afterFirst, 1, 'first call reads the sheet exactly once');
+    assert.equal(afterFirst, 2, 'first call reads each sheet (offers + prices) exactly once');
   });
 });
 
@@ -327,8 +338,8 @@ test('POST /price: a zero-band read is NOT cached — the next call re-reads and
     }
     if (u.includes('sheets.googleapis.com')) {
       reads += 1;
-      const bandRange = phase === 'bad' ? { values: [] } : { values: BAND_ROWS };
-      return new Response(JSON.stringify({ valueRanges: [{ values: [OFFER_T2] }, bandRange] }), { status: 200 });
+      const bandRows = phase === 'bad' ? [] : BAND_ROWS;
+      return sheetsJson(u, [OFFER_T2], bandRows);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -363,7 +374,7 @@ test('POST /price: warm cache is still served even if the sheet later errors', a
     }
     if (u.includes('sheets.googleapis.com')) {
       return mode === 'ok'
-        ? new Response(JSON.stringify({ valueRanges: [{ values: [OFFER_T2] }, { values: BAND_ROWS }] }), { status: 200 })
+        ? sheetsJson(u, [OFFER_T2], BAND_ROWS)
         : new Response('nope', { status: 500 });
     }
     return new Response('unexpected', { status: 418 });
@@ -423,7 +434,7 @@ test('POST /price: 502 when the sheet read fails', async () => {
   });
 });
 
-test('POST /price: a batchGet missing the band range → 502, NOT a silent 400', async () => {
+test('POST /price: a prices read with no rate rows → 502, NOT a silent 400', async () => {
   // Regression guard for the Column-L blanking bug: an anomalous batchGet that
   // returns only the offers range (no band range) must surface as a retryable
   // 502 price-unavailable — never a 400 bad-dates that silently drops the
@@ -436,8 +447,8 @@ test('POST /price: a batchGet missing the band range → 502, NOT a silent 400',
       return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
     }
     if (u.includes('sheets.googleapis.com')) {
-      // Only the offers valueRange present — the band range is absent.
-      return new Response(JSON.stringify({ valueRanges: [{ values: [OFFER_T2] }] }), { status: 200 });
+      // The prices sheet answers with no `values` at all (empty/absent range).
+      return sheetsJson(u, [OFFER_T2], undefined);
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -448,5 +459,91 @@ test('POST /price: a batchGet missing the band range → 502, NOT a silent 400',
     assert.equal((await res.json()).error, 'price-unavailable');
   } finally {
     globalThis.fetch = real; _resetForTests(); _resetOffersCacheForTests();
+  }
+});
+
+// ── 2027 prices sheet ("Prices & Targets", B3:D40) ───────────────────────────
+// The table from the owner's sheet: Start | End (inclusive) | €/night.
+const s27 = (m, d) => Math.round((Date.UTC(2027, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
+const PRICES_2027 = [
+  [s27(4, 1), s27(4, 30), 75],
+  [s27(5, 1), s27(5, 31), 75],
+  [s27(6, 1), s27(6, 18), 90],
+  [s27(6, 19), s27(6, 30), 120],
+  [s27(7, 1), s27(7, 2), 120],
+  [s27(7, 3), s27(7, 31), 145],
+  [s27(8, 1), s27(8, 20), 145],
+  [s27(8, 21), s27(8, 31), 120],
+  [s27(9, 1), s27(9, 6), 110],
+  [s27(9, 7), s27(9, 30), 80],
+];
+
+function withRecordedSheets(offerRows, bandRows, run) {
+  const real = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+    }
+    if (u.includes('sheets.googleapis.com')) {
+      urls.push(u);
+      if (u.includes('/spreadsheets/PRICES/') && bandRows === 'ERR') return new Response('forbidden', { status: 403 });
+      return sheetsJson(u, offerRows, bandRows);
+    }
+    return new Response('unexpected', { status: 418 });
+  };
+  return Promise.resolve()
+    .then(() => run(urls))
+    .finally(() => { globalThis.fetch = real; _resetForTests(); _resetOffersCacheForTests(); });
+}
+
+test('sheet reads: offers from GSHEETS_SHEET_ID A3:N8, rates from PRICES_SHEET_ID B3:D40, unformatted', async () => {
+  await withRecordedSheets([], PRICES_2027, async (urls) => {
+    await worker.fetch(priceReq({ checkin: '2027-07-01', checkout: '2027-07-03' }), env, {});
+    const offersUrl = urls.find((u) => u.includes('/spreadsheets/SHEET/'));
+    const pricesUrl = urls.find((u) => u.includes('/spreadsheets/PRICES/'));
+    assert.ok(offersUrl, 'offers read from the old sheet');
+    assert.ok(pricesUrl, 'rates read from the prices sheet');
+    assert.ok(decodeURIComponent(offersUrl).includes("'Offers'!A3:N8"), offersUrl);
+    assert.ok(decodeURIComponent(pricesUrl).includes("'Prices & Targets'!B3:D40"), pricesUrl);
+    for (const u of [offersUrl, pricesUrl]) assert.match(u, /valueRenderOption=UNFORMATTED_VALUE/);
+    assert.ok(!pricesUrl.includes('A16') && !offersUrl.includes('A16'), 'old rate range no longer read');
+  });
+});
+
+test('POST /price: 2027 table — single band, band boundaries, outside season', async () => {
+  await withRecordedSheets([], PRICES_2027, async () => {
+    const total = async (checkin, checkout) => {
+      const res = await worker.fetch(priceReq({ checkin, checkout }), env, {});
+      return { status: res.status, body: await res.json() };
+    };
+    assert.deepEqual((await total('2027-07-01', '2027-07-03')).body, { ok: true, total: 240, applied: false }); // 2 × 120
+    assert.equal((await total('2027-06-18', '2027-06-20')).body.total, 210); // 90 (18 Jun, inclusive end) + 120
+    assert.equal((await total('2027-07-02', '2027-07-04')).body.total, 265); // 120 + 145
+    assert.equal((await total('2027-04-29', '2027-05-02')).body.total, 225); // 3 × 75 across Apr→May
+    const oct = await total('2027-10-01', '2027-10-03');
+    assert.equal(oct.status, 400);
+    assert.equal(oct.body.error, 'bad-dates');
+  });
+});
+
+test('POST /price: prices sheet unreadable (e.g. not shared) → 502, never old/guessed rates', async () => {
+  await withRecordedSheets([], 'ERR', async () => {
+    const res = await worker.fetch(priceReq({ checkin: '2027-07-01', checkout: '2027-07-03' }), env, {});
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error, 'price-unavailable');
+  });
+});
+
+test('POST /price: missing PRICES_SHEET_ID / PRICES_TAB config → 502', async () => {
+  for (const drop of ['PRICES_SHEET_ID', 'PRICES_TAB']) {
+    const e = { ...env };
+    delete e[drop];
+    await withRecordedSheets([], PRICES_2027, async (urls) => {
+      const res = await worker.fetch(priceReq({ checkin: '2027-07-01', checkout: '2027-07-03' }), e, {});
+      assert.equal(res.status, 502, drop);
+      assert.equal(urls.length, 0, `${drop}: no sheet read attempted`);
+    });
   }
 });

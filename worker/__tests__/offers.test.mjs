@@ -371,6 +371,8 @@ const offersEnv = {
   GSHEETS_SHEET_ID: 'SHEET',
   GSHEETS_OFFERS_TAB: 'Offers',
   GSHEETS_SA_JSON: FAKE_SA,
+  PRICES_SHEET_ID: 'PRICES',
+  PRICES_TAB: 'Prices & Targets',
 };
 const getReq = (path = '/offers') =>
   new Request(`https://w.example${path}`, {
@@ -383,27 +385,26 @@ const validRow = [
   'Offer 1', 46204, 46210, 100, 80, 60, 'High', '', '', '', 4, 3, 1, 'Type 2',
 ];
 
-// Swap global fetch for a scripted stub over the two upstream calls the offers
-// path makes: (1) OAuth token exchange, (2) Sheets values.batchGet (offers range
-// + rate-band range). Captures the Sheets URL so we can assert ranges + render
-// option. `valuesOrThrow` is the OFFER rows (or 'ERR'); the band range is empty
-// here (rate-band parsing is covered by its own unit tests).
-let lastSheetsUrl = null;
-function withMockedSheets(valuesOrThrow, run) {
+// Swap global fetch for a scripted stub over the upstream calls the offers
+// path makes: (1) OAuth token exchange, (2) two Sheets values.get reads — the
+// offers block from SHEET and the rate table from PRICES. Each sheet's answer
+// is scripted separately: an array → `{ values }`, undefined → `{}` (Sheets'
+// shape for an empty range), a number → that HTTP error status. All Sheets URLs
+// are captured so tests can assert sheet IDs, ranges and render option.
+let sheetsUrls = [];
+function withSheets({ offers = [], prices = [] }, run) {
   const real = globalThis.fetch;
-  lastSheetsUrl = null;
+  sheetsUrls = [];
   globalThis.fetch = async (url) => {
     const u = String(url);
     if (u.includes('oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
     }
     if (u.includes('sheets.googleapis.com')) {
-      lastSheetsUrl = u;
-      if (valuesOrThrow === 'ERR') return new Response('nope', { status: 500 });
-      // batchGet shape: valueRanges in request order (offers, then bands).
-      return new Response(JSON.stringify({
-        valueRanges: [{ values: valuesOrThrow }, { values: [] }],
-      }), { status: 200 });
+      sheetsUrls.push(u);
+      const answer = u.includes('/spreadsheets/PRICES/') ? prices : offers;
+      if (typeof answer === 'number') return new Response('nope', { status: answer });
+      return new Response(JSON.stringify(answer === undefined ? {} : { values: answer }), { status: 200 });
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -411,6 +412,11 @@ function withMockedSheets(valuesOrThrow, run) {
     .then(run)
     .finally(() => { globalThis.fetch = real; _resetForTests(); _resetOffersCacheForTests(); });
 }
+// Older call shape: offer rows (or 'ERR' → both sheets 500), empty rate table.
+const withMockedSheets = (valuesOrThrow, run) => withSheets(
+  valuesOrThrow === 'ERR' ? { offers: 500, prices: 500 } : { offers: valuesOrThrow, prices: [] },
+  run,
+);
 
 test('GET /offers returns eligible offers as JSON with cache header', async () => {
   await withMockedSheets(
@@ -434,77 +440,64 @@ test('GET /offers returns eligible offers as JSON with cache header', async () =
   );
 });
 
-test('sheet read: batchGet requests BOTH ranges (A3:N8 offers + A16:C25 bands) with UNFORMATTED_VALUE', async () => {
-  await withMockedSheets(
-    [validRow],
-    async () => {
-      await worker.fetch(getReq(), offersEnv, {});
-      assert.ok(lastSheetsUrl, 'sheets URL was captured');
-      assert.match(lastSheetsUrl, /values:batchGet/);
-      assert.match(lastSheetsUrl, /valueRenderOption=UNFORMATTED_VALUE/);
-      const decoded = decodeURIComponent(lastSheetsUrl);
-      assert.match(decoded, /!A3:N8/);   // offers block
-      assert.match(decoded, /!A16:C25/); // rate-band table
-    },
-  );
-});
-
-// A batchGet stub whose response body we fully control, so we can simulate a
-// malformed/partial upstream (fewer valueRanges than ranges requested) — the
-// shape that previously cache-poisoned `bands: []`.
-function withBatchGetPayload(payloadOrStatus, run) {
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('oauth2.googleapis.com/token')) {
-      return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
-    }
-    if (u.includes('sheets.googleapis.com')) {
-      if (typeof payloadOrStatus === 'number') return new Response('nope', { status: payloadOrStatus });
-      return new Response(JSON.stringify(payloadOrStatus), { status: 200 });
-    }
-    return new Response('unexpected', { status: 418 });
-  };
-  return Promise.resolve()
-    .then(run)
-    .finally(() => { globalThis.fetch = real; _resetForTests(); _resetOffersCacheForTests(); });
-}
-
-test('fetchSheetData: a batchGet missing the band range THROWS (never caches empty bands)', async () => {
-  // We requested two ranges; a response carrying only the offers range is a
-  // partial read. Must throw (→ route 502, retryable) instead of silently
-  // returning bands:[] — the regression that blanked Column L.
-  await withBatchGetPayload({ valueRanges: [{ values: [validRow] }] }, async () => {
-    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-incomplete/);
+test('sheet reads: offers A3:N8 from GSHEETS_SHEET_ID + rates B3:D40 from PRICES_SHEET_ID, UNFORMATTED_VALUE', async () => {
+  await withSheets({ offers: [validRow], prices: [] }, async () => {
+    await worker.fetch(getReq(), offersEnv, {});
+    assert.equal(sheetsUrls.length, 2, 'exactly two reads');
+    const decoded = sheetsUrls.map(decodeURIComponent);
+    const offersUrl = decoded.find((u) => u.includes('/spreadsheets/SHEET/values/'));
+    const pricesUrl = decoded.find((u) => u.includes('/spreadsheets/PRICES/values/'));
+    assert.ok(offersUrl?.includes("'Offers'!A3:N8"), offersUrl);
+    assert.ok(pricesUrl?.includes("'Prices & Targets'!B3:D40"), pricesUrl);
+    for (const u of decoded) assert.match(u, /valueRenderOption=UNFORMATTED_VALUE/);
   });
 });
 
-test('fetchSheetData: an entirely empty valueRanges THROWS', async () => {
-  await withBatchGetPayload({ valueRanges: [] }, async () => {
-    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-incomplete/);
+test('sheet reads: a tab name with an apostrophe is quoted safely', async () => {
+  await withSheets({ offers: [], prices: [] }, async () => {
+    await fetchSheetData({ ...offersEnv, PRICES_TAB: "Owner's prices" });
+    const pricesUrl = sheetsUrls.map(decodeURIComponent).find((u) => u.includes('/spreadsheets/PRICES/'));
+    assert.ok(pricesUrl.includes("'Owner''s prices'!B3:D40"), pricesUrl);
   });
 });
 
-test('fetchSheetData: a PRESENT-but-empty band range is a benign [] (not an error)', async () => {
-  // Sheets omits `values` for a genuinely empty block. Two entries present →
-  // valid response; bands parse to [] without throwing.
-  await withBatchGetPayload({ valueRanges: [{ values: [validRow] }, {}] }, async () => {
+test('fetchSheetData: both sheets populated → offers + bands parsed', async () => {
+  // Serials 46113=2026-04-01, 46142=2026-04-30. One April band @ €75.
+  await withSheets({ offers: [validRow], prices: [[46113, 46142, 75]] }, async () => {
+    const { offers, bands } = await fetchSheetData(offersEnv);
+    assert.equal(offers.length, 1);
+    assert.deepEqual(bands, [{ startISO: '2026-04-01', endISO: '2026-04-30', rate: 75 }]);
+  });
+});
+
+test('fetchSheetData: a prices response with no `values` is a benign [] (not an error)', async () => {
+  // Sheets omits `values` for an empty range. bands:[] is returned; the cache
+  // refuses to keep it and /price 502s, so it self-heals (see price.test).
+  await withSheets({ offers: [validRow], prices: undefined }, async () => {
     const { offers, bands } = await fetchSheetData(offersEnv);
     assert.equal(offers.length, 1);
     assert.deepEqual(bands, []);
   });
 });
 
-test('fetchSheetData: both ranges populated → offers + bands parsed', async () => {
-  // Serials 46113=2026-04-01, 46142=2026-04-30. One April band @ €75.
-  await withBatchGetPayload(
-    { valueRanges: [{ values: [validRow] }, { values: [[46113, 46142, 75]] }] },
-    async () => {
-      const { offers, bands } = await fetchSheetData(offersEnv);
-      assert.equal(offers.length, 1);
-      assert.deepEqual(bands, [{ startISO: '2026-04-01', endISO: '2026-04-30', rate: 75 }]);
-    },
-  );
+test('fetchSheetData: either sheet failing THROWS (no partial result, nothing cached)', async () => {
+  await withSheets({ offers: [validRow], prices: 403 }, async () => {
+    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-failed:403/);
+  });
+  await withSheets({ offers: 500, prices: [[46113, 46142, 75]] }, async () => {
+    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-failed:500/);
+  });
+});
+
+test('fetchSheetData: missing prices config THROWS before any read', async () => {
+  for (const drop of ['PRICES_SHEET_ID', 'PRICES_TAB']) {
+    const e = { ...offersEnv };
+    delete e[drop];
+    await withSheets({ offers: [validRow], prices: [] }, async () => {
+      await assert.rejects(fetchSheetData(e), /sheet-config-missing/);
+      assert.equal(sheetsUrls.length, 0, drop);
+    });
+  }
 });
 
 test('GET /offers returns [] when the sheet has no eligible rows', async () => {
@@ -591,4 +584,33 @@ test('/offers response includes fromPrice (null when the band range is empty)', 
       assert.equal(body.fromPrice, null);
     },
   );
+});
+
+test('/offers fromPrice comes from the prices sheet (cheapest seasonal rate)', async () => {
+  const prices = [['01.04.2027', '30.04.2027', 75], ['03.07.2027', '31.07.2027', 145]];
+  await withSheets({ offers: [validRow], prices }, async () => {
+    const body = await (await worker.fetch(getReq(), offersEnv, {})).json();
+    assert.equal(body.fromPrice, 75);
+  });
+});
+
+test('parseRateBands: accepts text dates DD.MM.YYYY and text prices ("75.00 €", "75,00 €")', () => {
+  const bands = parseRateBands([
+    ['01.04.2027', '30.04.2027', '75.00 €'],
+    [' 19.06.2027 ', '30.06.2027', '120,00 €'],
+    [isoToSerial(2027, 7, 3), '31.07.2027', 145],
+  ]);
+  assert.deepEqual(bands, [
+    { startISO: '2027-04-01', endISO: '2027-04-30', rate: 75 },
+    { startISO: '2027-06-19', endISO: '2027-06-30', rate: 120 },
+    { startISO: '2027-07-03', endISO: '2027-07-31', rate: 145 },
+  ]);
+});
+
+test('parseRateBands: drops impossible or malformed text dates / prices', () => {
+  assert.equal(parseRateBands([['31.02.2027', '30.04.2027', 75]]).length, 0); // no 31 Feb
+  assert.equal(parseRateBands([['2027-04-01', '30.04.2027', 75]]).length, 0); // not the sheet's format
+  assert.equal(parseRateBands([['1.4.27', '30.04.2027', 75]]).length, 0);
+  assert.equal(parseRateBands([['Start', 'End', 'Price / night (€)']]).length, 0); // header row
+  assert.equal(parseRateBands([['01.04.2027', '30.04.2027', 'tbc']]).length, 0);
 });

@@ -24,6 +24,11 @@ GSHEETS_ENQUIRES_TAB="Enquires"
 # here so `wrangler dev` mirrors prod config.
 GSHEETS_OFFERS_TAB="Offers"
 
+# Seasonal rates (/price, /offers fromPrice): the 2027 spreadsheet's
+# "Prices & Targets" tab, range B3:D40. Non-secret — also in wrangler.toml [vars].
+PRICES_SHEET_ID="1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU"
+PRICES_TAB="Prices & Targets"
+
 # 32-byte (64 hex chars) random salt for hashing source IPs. Rotate this to
 # render previously stored hashes uncorrelatable. Generate with:
 #   openssl rand -hex 32

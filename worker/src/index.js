@@ -132,8 +132,8 @@ export default {
       let bands;
       try {
         // Both come from the same 60s cache entry via ONE getCachedData call
-        // (one Sheets batchGet) — reading them separately would double-read on
-        // a cold/not-cached state.
+        // (offers + prices sheets read once, in parallel) — reading them
+        // separately would double-read on a cold/not-cached state.
         ({ offers, bands } = await getCachedSheetData(env));
       } catch {
         console.error('price.sheet-fetch failed');
