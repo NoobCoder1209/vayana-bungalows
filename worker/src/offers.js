@@ -1,12 +1,16 @@
-// Google Sheets read — the 'Offers' tab.
+// Google Sheets reads for /offers and /price.
 //
-// A single values.batchGet reads BOTH the offers block (A3:N8) and the seasonal
-// rate-band table (A16:C25) under valueRenderOption=UNFORMATTED_VALUE, so real
-// dates come back as numeric serials and prices/nights as numbers. parseOffers
-// returns only the ELIGIBLE offers (see its gate); parseRateBands returns the
-// seasonal per-night bands (see standardPrice in pricing.js). Reuses
-// getAccessToken() from sheets.js (same JWT service-account flow, same
-// module-scoped token cache). Like sheets.js, every catch logs ONLY a generic
+// Two values.get calls under valueRenderOption=UNFORMATTED_VALUE (real dates
+// come back as numeric serials, prices/nights as numbers), run in parallel:
+//   - the offers block  — GSHEETS_SHEET_ID, tab GSHEETS_OFFERS_TAB, A3:N8;
+//   - the seasonal rates — PRICES_SHEET_ID, tab PRICES_TAB, B3:D40
+//     (the 2027 "Prices & Targets" sheet: B Start · C End · D €/night; column A
+//     is a label, rows 1–2 are a season summary + header and are not read).
+// parseOffers returns only the ELIGIBLE offers (see its gate); parseRateBands
+// returns the seasonal per-night bands (see standardPrice in pricing.js). Both
+// reads use getAccessToken() from sheets.js (same JWT service-account flow, same
+// module-scoped token cache), so the service account must have at least Viewer
+// on BOTH spreadsheets. Like sheets.js, every catch logs ONLY a generic
 // string — never err.message — because a stack trace could carry
 // service-account private-key fragments.
 //
@@ -182,27 +186,57 @@ export function parseOffers(rows) {
   return offers;
 }
 
+// A text date in the sheet's display format 'DD.MM.YYYY' (what a cell typed as
+// plain text returns even under UNFORMATTED_VALUE) → ISO, or null. Round-trip
+// validated, so an impossible date like 31.02.2027 is rejected.
+const DMY_RE = /^(\d{2})\.(\d{2})\.(\d{4})$/;
+function dmyToISO(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = raw.trim().match(DMY_RE);
+  if (!m) return null;
+  const iso = `${m[3]}-${m[2]}-${m[1]}`;
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso) return null;
+  return iso;
+}
+
+// A rate-band date cell: a real date (serial) or 'DD.MM.YYYY' text.
+const bandDateToISO = (raw) => serialToISO(raw) ?? dmyToISO(raw);
+
+// A rate-band price cell: a number, or text like "75.00 €" / "75,00 €". Text
+// must be a plain amount once the € sign and spaces are removed (a decimal
+// comma is accepted); anything else → null so the row is dropped rather than
+// misread (toNumber would turn "75,00" into 7500).
+function bandPrice(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const t = raw.replace(/[\s\u00a0€]/g, '');
+  if (!/^\d+(?:[.,]\d+)?$/.test(t)) return null;
+  return Number(t.replace(',', '.'));
+}
+
 /**
- * Parse the seasonal rate-band table (Offers tab A16:C25) into
+ * Parse the seasonal rate-band table (prices sheet B3:D40) into
  * `[{ startISO, endISO, rate }]`. Each row is `Start Date | End Date | Night
- * Price`. Under UNFORMATTED_VALUE the dates are serials and the price a number.
- * A row is DROPPED (never throws) unless both dates parse to real dates AND the
- * price is a positive number. Order preserved (first-match-wins downstream).
+ * Price`. Under UNFORMATTED_VALUE real dates are serials and the price a
+ * number; text cells ('01.04.2027', '75.00 €') are accepted too. A row is
+ * DROPPED (never throws) unless both dates parse to real dates AND the price is
+ * a positive number. Order preserved (first-match-wins downstream).
  *
  * NOTE on semantics (handled downstream in pricing.standardPrice): the End date
  * here is INCLUSIVE — the last night charged at this rate — unlike offer windows
  * where End is the exclusive checkout day. And matching is by month/day only
- * (year-agnostic), so the sheet's 2026 dates act as a template for any year.
+ * (year-agnostic), so the sheet's dates act as a template for any year.
  */
 export function parseRateBands(rows) {
   if (!Array.isArray(rows)) return [];
   const bands = [];
   for (const row of rows) {
     if (!Array.isArray(row)) continue;
-    const startISO = serialToISO(row[0]);
-    const endISO = serialToISO(row[1]);
+    const startISO = bandDateToISO(row[0]);
+    const endISO = bandDateToISO(row[1]);
     if (startISO === null || endISO === null) continue;
-    const rate = toNumber(row[2]);
+    const rate = bandPrice(row[2]);
     if (rate === null || rate <= 0) continue;
     bands.push({ startISO, endISO, rate });
   }
@@ -264,25 +298,18 @@ export function toPublicOffer(offer) {
   return pub;
 }
 
-/**
- * Read BOTH the offers block (A3:N8) and the seasonal rate-band table
- * (A16:C25) in a single Sheets values.batchGet round-trip, and return
- * `{ offers, bands }` (internal offer shape + parsed rate bands). One request
- * keeps the /price hot path cheap. Throws a generic Error on any failure
- * (config/token/fetch/parse) — the route turns that into a 502 without leaking.
- */
-export async function fetchSheetData(env) {
-  if (!env.GSHEETS_SHEET_ID || !env.GSHEETS_OFFERS_TAB) {
-    throw new Error('sheet-config-missing');
-  }
-  const token = await getAccessToken(env);
-  const tab = env.GSHEETS_OFFERS_TAB.replace(/'/g, "''");
-  const ranges = [`'${tab}'!A3:N8`, `'${tab}'!A16:C25`];
-  const qs = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
+// One values.get read of `range` in spreadsheet `sheetId` → its rows ([] when
+// Sheets omits `values`, i.e. an empty range). Throws a generic Error on any
+// failure — never echoes the response body.
+//
+// A real values.get answer always echoes `range`. A 200 without it is a
+// malformed/partial read and THROWS (route → 502, nothing cached) instead of
+// being taken as an empty range — otherwise an anomalous `{}` from the offers
+// sheet would cache "no offers" for 60s and quote full seasonal prices.
+async function readRange(token, sheetId, range) {
   const url =
-    `${SHEETS_BASE}/${encodeURIComponent(env.GSHEETS_SHEET_ID)}` +
-    `/values:batchGet?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE&${qs}`;
-
+    `${SHEETS_BASE}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}` +
+    '?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE';
   let res;
   try {
     res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
@@ -298,24 +325,37 @@ export async function fetchSheetData(env) {
   } catch {
     throw new Error('sheet-parse-failed');
   }
-  // batchGet → { valueRanges: [ { values }, { values } ] } in REQUEST order:
-  // valueRanges[0] = offers (A3:N8), valueRanges[1] = rate bands (A16:C25).
-  //
-  // We requested TWO ranges, so a well-formed response MUST carry two
-  // valueRanges entries. Fewer than two is a malformed/partial read — treat
-  // it as a hard failure (throw → route 502s, nothing is cached) rather than
-  // defaulting the missing range to []. That default was a cache-poisoning
-  // trap: an anomalous response that omitted the band range would silently
-  // cache `bands: []` for 60s, and every no-offer /price in that window would
-  // 400 (`bad-dates`) — dropping the enquiry price. An entry that is PRESENT
-  // but has no `values` is a legitimately empty range (Sheets omits `values`
-  // for an empty block) and stays a benign [].
-  const vr = (payload && Array.isArray(payload.valueRanges)) ? payload.valueRanges : [];
-  if (vr.length < 2) {
+  if (!payload || typeof payload !== 'object' || typeof payload.range !== 'string') {
     throw new Error('sheet-read-incomplete');
   }
-  const offerRows = Array.isArray(vr[0].values) ? vr[0].values : [];
-  const bandRows = Array.isArray(vr[1].values) ? vr[1].values : [];
+  return Array.isArray(payload.values) ? payload.values : [];
+}
+
+const quoteTab = (tab) => `'${tab.replace(/'/g, "''")}'`;
+
+/**
+ * Read the offers block (GSHEETS_SHEET_ID · GSHEETS_OFFERS_TAB · A3:N8) and the
+ * seasonal rate table (PRICES_SHEET_ID · PRICES_TAB · B3:D40) in parallel and
+ * return `{ offers, bands }` (internal offer shape + parsed rate bands). Throws
+ * a generic Error on any failure (config/token/fetch/parse) — the route turns
+ * that into a 502 without leaking. There is deliberately NO fallback to the
+ * old rate table: an unreadable prices sheet must fail loudly (502), never
+ * quietly quote last season's prices.
+ *
+ * An empty rate table (no usable rows) is returned as `bands: []`; the cache
+ * below refuses to keep it and the /price route answers 502, so a transient
+ * bad read self-heals on the next request.
+ */
+export async function fetchSheetData(env) {
+  if (!env.GSHEETS_SHEET_ID || !env.GSHEETS_OFFERS_TAB
+      || !env.PRICES_SHEET_ID || !env.PRICES_TAB) {
+    throw new Error('sheet-config-missing');
+  }
+  const token = await getAccessToken(env);
+  const [offerRows, bandRows] = await Promise.all([
+    readRange(token, env.GSHEETS_SHEET_ID, `${quoteTab(env.GSHEETS_OFFERS_TAB)}!A3:N8`),
+    readRange(token, env.PRICES_SHEET_ID, `${quoteTab(env.PRICES_TAB)}!B3:D40`),
+  ]);
   return { offers: parseOffers(offerRows), bands: parseRateBands(bandRows) };
 }
 
@@ -335,8 +375,8 @@ async function getCachedData(env) {
   const data = await fetchSheetData(env);
   // Don't cache a result with ZERO rate bands. The seasonal rate table is a
   // permanent fixture (it always has rows), so an empty `bands` here is never
-  // the real state — it's a transient bad read (a structurally-valid batchGet
-  // whose band range came back empty). Caching it would serve empty bands for
+  // the real state — it's a transient bad read (a structurally-valid read
+  // whose rate range came back empty). Caching it would serve empty bands for
   // the full TTL, and every no-offer /price in that window would fail to price
   // (→ 502) — the intermittent blank-price bug. Returning WITHOUT caching lets
   // the very next request re-read and self-heal. Offers CAN legitimately be

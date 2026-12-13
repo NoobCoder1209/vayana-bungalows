@@ -38,3 +38,13 @@ SITE_BASE = ""
 # A plain [vars] value (not a secret): a tab name is not sensitive. The
 # GSHEETS_ENQUIRES_TAB above stays a secret only for historical consistency.
 GSHEETS_OFFERS_TAB = "Offers"
+
+# Seasonal per-night rates (used by /price, and by /offers for "From €X / night")
+# come from the 2027 spreadsheet's "Prices & Targets" tab, range B3:D40:
+# B Start · C End (inclusive, last night at that rate) · D €/night. Column A is
+# a label; rows 1–2 (season summary + header) are not read. The Worker's
+# service account (vayana-enquiries-writer@…) needs Viewer on this spreadsheet.
+# Plain [vars]: a spreadsheet ID is not a secret (it is useless without access).
+# Offers still come from GSHEETS_SHEET_ID above until they move too.
+PRICES_SHEET_ID = "1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU"
+PRICES_TAB = "Prices & Targets"

@@ -162,21 +162,25 @@ can still enquire — the price is just left blank for the owner to fill.
 
 ## 5. Offers & pricing — how the Sheet drives money
 
-Both `/offers` and `/price` read the **Offers tab** in one round-trip and cache it
-for 60 seconds. The tab holds two things:
+Both `/offers` and `/price` read two places in parallel and cache the result
+together for 60 seconds:
 
-- **Rows 3–8 (`A3:N8`) — the offers/promotions** (e.g. "stay 9 nights, pay 6").
-- **Rows 16–25 (`A16:C25`) — the seasonal rate table** (date band → €/night),
-  used to price a stay when *no* offer applies.
+- **Offers tab, rows 3–8 (`A3:N8`)** of the main spreadsheet (`GSHEETS_SHEET_ID`)
+  — the offers/promotions (e.g. "stay 9 nights, pay 6").
+- **"Prices & Targets" tab, `B3:D40`** of the 2027 spreadsheet (`PRICES_SHEET_ID`)
+  — the seasonal rate table (Start · End inclusive · €/night), used to price a
+  stay when *no* offer applies, the nights of a stay outside an offer's dates,
+  and the "From €X / night" figure. If this sheet can't be read, `/price`
+  answers 502 — it never falls back to old rates.
 
 ```mermaid
 flowchart TD
-    subgraph Sheet["Google Sheet — Offers tab"]
-      OffersRows["A3:N8 — promotions"]
-      Bands["A16:C25 — seasonal rate bands<br/>(Start · End · €/night)"]
+    subgraph Sheet["Google Sheets"]
+      OffersRows["Offers tab A3:N8 — promotions"]
+      Bands["2027 sheet · Prices & Targets B3:D40<br/>(Start · End · €/night)"]
     end
 
-    Sheet -->|one batchGet| Cache["60s in-memory cache<br/>{ offers, bands }"]
+    Sheet -->|two parallel reads| Cache["60s in-memory cache<br/>{ offers, bands }"]
 
     Cache --> OffersRoute["GET /offers<br/>→ hide tier NAME/structure,<br/>expose per-night price"]
     Cache --> PriceRoute["POST /price"]
@@ -313,7 +317,7 @@ straight to `main`.
 | I want to… | Touch this | Then |
 |---|---|---|
 | Edit a promotion / its discount | The **Offers tab** (rows 3–8) in the Sheet | Live within ~60s (cache) |
-| Change the standard nightly price | The **rate table** (rows 16–25) in the Sheet | Live within ~60s |
+| Change the standard nightly price | **Prices & Targets** (B3:D40) in the 2027 spreadsheet | Live within ~60s |
 | Change a booked-date / availability | The **B1/B2/B3 tabs** in the Sheet | Live after the 10-min refresh job |
 | Change visible copy | `locales/en.json` **and** `bg.json` | PR → merge (deploys the site) |
 | Change a page's layout/look | that page's `index.html` + `assets/css` | PR → merge |
@@ -328,7 +332,8 @@ straight to `main`.
 
 - **Worker** — the Cloudflare serverless script (`worker/`); the only thing that
   talks to Google Sheets with credentials.
-- **Offers tab** — one sheet tab holding both promotions and the seasonal rate
+- **Offers tab** — the sheet tab holding the promotions.
+- **Prices & Targets** — the 2027 spreadsheet's tab holding the seasonal rate
   table.
 - **Enquires tab** — where submitted enquiries land as rows (price = Column L).
 - **bookings.json** — a generated availability snapshot the calendar reads; refreshed
