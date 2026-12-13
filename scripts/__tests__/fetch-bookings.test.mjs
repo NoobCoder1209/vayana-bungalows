@@ -84,8 +84,8 @@ test('status matching ignores case and extra spaces', () => {
 
 test('an unknown status fails loudly with the row number (never guessed)', () => {
   assert.throws(() => parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', 'Tentative')), TODAY),
-    /row 2.*unknown Status "Tentative"/);
-  assert.throws(() => parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', 'Confirmd')), TODAY), /Confirmd/);
+    /row 2: column B \(Status\) is not on the blocking or free list/);
+  assert.throws(() => parseBookingsTab(grid(row('B1', '05.09.2027', '07.09.2027', 'Confirmd')), TODAY), /row 2.*column B/);
 });
 
 test('bookings in the same bungalow merge; output is sorted and de-duplicated', () => {
@@ -147,7 +147,7 @@ test('a row with a bungalow but a missing date fails loudly (row number in the m
 
 test('dates without a bungalow, or an unknown bungalow, fail loudly', () => {
   assert.throws(() => parseBookingsTab(grid(row('', '03.07.2027', '05.07.2027')), TODAY), /row 2.*bungalow/i);
-  assert.throws(() => parseBookingsTab(grid(row('B4', '03.07.2027', '05.07.2027')), TODAY), /B4/);
+  assert.throws(() => parseBookingsTab(grid(row('B4', '03.07.2027', '05.07.2027')), TODAY), /row 2: column C \(Bungalow\) is not B1 \/ B2 \/ B3/);
 });
 
 test('malformed or impossible dates fail loudly', () => {
@@ -159,4 +159,33 @@ test('malformed or impossible dates fail loudly', () => {
 test('check-out not after check-in fails loudly (reversed / equal dates)', () => {
   assert.throws(() => parseBookingsTab(grid(row('B1', '05.07.2027', '03.07.2027')), TODAY), /not after/);
   assert.throws(() => parseBookingsTab(grid(row('B1', '05.07.2027', '05.07.2027')), TODAY), /not after/);
+});
+
+test('a blocking status with no bungalow and no dates is skipped (owner: inquiries may be logged before dates)', () => {
+  const r = parseBookingsTab(grid(['27B-1', 'Inquiry', '', '', '']), TODAY);
+  assert.equal(r.skippedEmpty, 1);
+  assert.equal(r.blocked, 0);
+});
+
+test('error messages never contain cell contents (public Actions log — no guest names)', () => {
+  // A row pasted one column off puts a guest name where a status, bungalow or
+  // date belongs. Every failure path must report row + column only.
+  const NAME = 'Петя Иванова';
+  const cases = [
+    ['unknown status', grid(row('B1', '05.09.2027', '07.09.2027', NAME))],
+    ['unknown bungalow', grid(row(NAME, '05.09.2027', '07.09.2027'))],
+    ['bad check-in', grid(row('B1', NAME, '07.09.2027'))],
+    ['bad check-out', grid(row('B1', '05.09.2027', NAME))],
+    ['impossible date', grid(row('B1', '31.02.2027', '07.09.2027'))],
+    ['reversed dates', grid(row('B1', '07.09.2027', '05.09.2027'))],
+    ['moved header', [['No.', NAME, 'Bungalow', 'Check-in', 'Check-out']]],
+    ['header label replaced', [['No.', 'Status', NAME, 'Check-in', 'Check-out']]],
+  ];
+  for (const [label, g] of cases) {
+    let msg = null;
+    try { parseBookingsTab(g, TODAY); } catch (e) { msg = e.message; }
+    assert.ok(msg, `${label}: expected a failure`);
+    assert.ok(!msg.includes('Петя') && !msg.includes('Иванова'), `${label}: leaked "${msg}"`);
+    assert.ok(!msg.includes('31.02') && !msg.includes('05.09') && !msg.includes('07.09'), `${label}: echoed a date "${msg}"`);
+  }
 });

@@ -49,6 +49,9 @@ const OUT_PATH = path.join(process.cwd(), 'public/assets/data/bookings.json');
 
 export const BUNGALOWS = ['B1', 'B2', 'B3'];
 
+// Error messages below name only the row + column, never cell contents (the
+// Actions log is public — see parseDmy).
+//
 // Status (column B) → does the booking hold its dates? Compared lower-cased
 // with spaces collapsed. The owner's lists — a status on neither list FAILS
 // the run (a typo or a newly added status is never guessed either way).
@@ -119,18 +122,20 @@ async function readBookings() {
 }
 
 // Parse "DD.MM.YYYY" (the sheet's format; "DD-MM-YYYY" also accepted) →
-// { y, m (0-based), d, dt } or throw with a useful message.
+// { y, m (0-based), d, dt } or throw. Messages name the row and column only,
+// never the cell text: they land in the PUBLIC Actions log, and a row pasted
+// one column off would otherwise print a guest's name there.
 function parseDmy(s, ctx) {
   const text = String(s ?? '').trim();
   const m = text.match(/^(\d{2})[.-](\d{2})[.-](\d{4})$/);
-  if (!m) throw new Error(`${ctx}: cannot parse date "${text}" (expected DD.MM.YYYY)`);
+  if (!m) throw new Error(`${ctx} is not a DD.MM.YYYY date`);
   const d = Number(m[1]);
   const mo = Number(m[2]) - 1;
   const y = Number(m[3]);
   // Construct, then verify the components round-trip (catches 31.02.2027).
   const dt = new Date(Date.UTC(y, mo, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo || dt.getUTCDate() !== d) {
-    throw new Error(`${ctx}: date "${text}" is not a real calendar date`);
+    throw new Error(`${ctx} is not a real calendar date`);
   }
   return { y, m: mo, d, dt };
 }
@@ -159,8 +164,8 @@ function validateHeader(grid) {
     if (norm(header[col]) !== want) {
       const letter = String.fromCharCode(65 + Number(col));
       throw new Error(
-        `[${BOOKINGS_TAB}] header row 1 column ${letter} is "${header[col] ?? ''}", expected ` +
-        `"${want}". The Bookings table layout has changed.`,
+        `[${BOOKINGS_TAB}] header row 1 column ${letter} should be "${want}". ` +
+        'The Bookings table layout has changed.',
       );
     }
   }
@@ -205,20 +210,18 @@ export function parseBookingsTab(grid, todayUtc = null) {
       continue;
     }
     if (!BLOCKING_STATUSES.has(status)) {
-      // Echo only the status (a fixed vocabulary), never names or other cells —
-      // this message lands in the public Actions log.
-      throw new Error(`${ctx}: unknown Status "${String(row[COL_STATUS]).trim()}" (not on the blocking or free list).`);
+      throw new Error(`${ctx}: column B (Status) is not on the blocking or free list.`);
     }
 
-    if (!bungalowRaw) throw new Error(`${ctx}: has dates but no Bungalow.`);
+    if (!bungalowRaw) throw new Error(`${ctx}: column C (Bungalow) is empty but the row has dates.`);
     const key = bungalowRaw.toUpperCase();
-    if (!sets[key]) throw new Error(`${ctx}: unknown Bungalow "${bungalowRaw}" (expected ${BUNGALOWS.join(' / ')}).`);
-    if (!checkInRaw || !checkOutRaw) throw new Error(`${ctx} (${key}): missing Check-in or Check-out date.`);
+    if (!sets[key]) throw new Error(`${ctx}: column C (Bungalow) is not ${BUNGALOWS.join(' / ')}.`);
+    if (!checkInRaw || !checkOutRaw) throw new Error(`${ctx}: column D (Check-in) or E (Check-out) is empty.`);
 
-    const start = parseDmy(checkInRaw, `${ctx} Check-in`);
-    const end = parseDmy(checkOutRaw, `${ctx} Check-out`);
+    const start = parseDmy(checkInRaw, `${ctx}: column D (Check-in)`);
+    const end = parseDmy(checkOutRaw, `${ctx}: column E (Check-out)`);
     if (end.dt <= start.dt) {
-      throw new Error(`${ctx}: Check-out (${checkOutRaw}) is not after Check-in (${checkInRaw}).`);
+      throw new Error(`${ctx}: column E (Check-out) is not after column D (Check-in).`);
     }
 
     // A stay that has fully ended contributes nothing.
