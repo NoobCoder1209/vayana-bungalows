@@ -298,7 +298,7 @@ test('toPublicOffer carries the per-day and total Type-1 framing params', () => 
   assert.equal('rate' in total, false);
 });
 
-// --- parseRateBands: seasonal rate table (A16:C25) --------------------------
+// --- parseRateBands: seasonal rate table (prices sheet B3:D40) --------------
 
 // Build a Sheets serial from a calendar date so the mapping is self-checking.
 const isoToSerial = (y, m, d) =>
@@ -388,8 +388,9 @@ const validRow = [
 // Swap global fetch for a scripted stub over the upstream calls the offers
 // path makes: (1) OAuth token exchange, (2) two Sheets values.get reads — the
 // offers block from SHEET and the rate table from PRICES. Each sheet's answer
-// is scripted separately: an array → `{ values }`, undefined → `{}` (Sheets'
-// shape for an empty range), a number → that HTTP error status. All Sheets URLs
+// is scripted separately: an array → `{ range, values }`, undefined →
+// `{ range }` (Sheets' shape for an empty range), 'MALFORMED' → `{}` (an
+// anomalous 200 with no `range`), a number → that HTTP error status. All Sheets URLs
 // are captured so tests can assert sheet IDs, ranges and render option.
 let sheetsUrls = [];
 function withSheets({ offers = [], prices = [] }, run) {
@@ -404,7 +405,9 @@ function withSheets({ offers = [], prices = [] }, run) {
       sheetsUrls.push(u);
       const answer = u.includes('/spreadsheets/PRICES/') ? prices : offers;
       if (typeof answer === 'number') return new Response('nope', { status: answer });
-      return new Response(JSON.stringify(answer === undefined ? {} : { values: answer }), { status: 200 });
+      if (answer === 'MALFORMED') return new Response('{}', { status: 200 });
+      const body = answer === undefined ? { range: 'r' } : { range: 'r', values: answer };
+      return new Response(JSON.stringify(body), { status: 200 });
     }
     return new Response('unexpected', { status: 418 });
   };
@@ -450,6 +453,9 @@ test('sheet reads: offers A3:N8 from GSHEETS_SHEET_ID + rates B3:D40 from PRICES
     assert.ok(offersUrl?.includes("'Offers'!A3:N8"), offersUrl);
     assert.ok(pricesUrl?.includes("'Prices & Targets'!B3:D40"), pricesUrl);
     for (const u of decoded) assert.match(u, /valueRenderOption=UNFORMATTED_VALUE/);
+    const paths = sheetsUrls.map((u) => new URL(u).pathname);
+    assert.ok(paths.some((p) => p.endsWith("/spreadsheets/PRICES/values/'Prices%20%26%20Targets'!B3%3AD40")), paths.join(' '));
+    assert.ok(paths.some((p) => p.endsWith("/spreadsheets/SHEET/values/'Offers'!A3%3AN8")), paths.join(' '));
   });
 });
 
@@ -458,6 +464,8 @@ test('sheet reads: a tab name with an apostrophe is quoted safely', async () => 
     await fetchSheetData({ ...offersEnv, PRICES_TAB: "Owner's prices" });
     const pricesUrl = sheetsUrls.map(decodeURIComponent).find((u) => u.includes('/spreadsheets/PRICES/'));
     assert.ok(pricesUrl.includes("'Owner''s prices'!B3:D40"), pricesUrl);
+    const raw = sheetsUrls.find((u) => u.includes('/spreadsheets/PRICES/'));
+    assert.ok(new URL(raw).pathname.endsWith("/values/'Owner''s%20prices'!B3%3AD40"), raw);
   });
 });
 
@@ -486,6 +494,15 @@ test('fetchSheetData: either sheet failing THROWS (no partial result, nothing ca
   });
   await withSheets({ offers: 500, prices: [[46113, 46142, 75]] }, async () => {
     await assert.rejects(fetchSheetData(offersEnv), /sheet-read-failed:500/);
+  });
+});
+
+test('fetchSheetData: a 200 answer with no `range` (malformed) THROWS on either sheet', async () => {
+  await withSheets({ offers: 'MALFORMED', prices: [[46113, 46142, 75]] }, async () => {
+    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-incomplete/);
+  });
+  await withSheets({ offers: [validRow], prices: 'MALFORMED' }, async () => {
+    await assert.rejects(fetchSheetData(offersEnv), /sheet-read-incomplete/);
   });
 });
 

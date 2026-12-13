@@ -46,7 +46,7 @@ the calendar show *every* day as available — an error rendered as a misleading
 | HTTP | `error` code | Trigger | file:line |
 |---|---|---|---|
 | 405 | `method` | non-GET | `worker/src/index.js:75` |
-| 502 | `offers-unavailable` | **~10 causes collapsed**: sheet config missing, SA JSON missing/invalid, key-import fail, JWT sign fail, token fetch/exchange/parse/shape fail, sheet fetch/read/parse fail, `sheet-read-incomplete` | `worker/src/index.js:84`; upstream throws `sheets.js:38,40,48,73,87,91,97,101`, `offers.js:256,270,273,279,295` |
+| 502 | `offers-unavailable` | **~10 causes collapsed**: sheet config missing (`GSHEETS_SHEET_ID`/`GSHEETS_OFFERS_TAB`/`PRICES_SHEET_ID`/`PRICES_TAB`), SA JSON missing/invalid, key-import fail, JWT sign fail, token fetch/exchange/parse/shape fail, offers **or prices** sheet fetch/read/parse fail, `sheet-read-incomplete` (a 200 with no `range`) | `worker/src/index.js:84`; upstream throws `sheets.js:38,40,48,73,87,91,97,101`, `offers.js` `readRange()` / `fetchSheetData()` |
 
 ### `POST /price`
 
@@ -56,7 +56,7 @@ the calendar show *every* day as available — an error rendered as a misleading
 | 415 | `content-type` | body not `application/json` | `worker/src/index.js:101` |
 | 400 | `bad-request` | `request.json()` throws, or body null/not-object | `worker/src/index.js:105,111` |
 | 400 | `bad-dates` | **triply overloaded** — (a) non-ISO / mis-ordered dates, (b) impossible date (e.g. `2026-02-30`), (c) a night outside every seasonal band | `worker/src/index.js:118,162` |
-| 502 | `price-unavailable` | **doubly overloaded** — (a) any sheet/token failure, (b) empty rate table (structurally-valid read, zero bands) | `worker/src/index.js:121,145` |
+| 502 | `price-unavailable` | **doubly overloaded** — (a) any sheet/token failure, on either the offers sheet or the 2027 prices sheet, (b) empty rate table (structurally-valid read, zero bands) | `worker/src/index.js:121,145` |
 | 200 | *(success)* | `{ ok:true, total, applied }`, total rounded to whole € | `worker/src/index.js:180` |
 
 ### `POST /submit`

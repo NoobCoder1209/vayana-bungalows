@@ -24,9 +24,13 @@ const env = {
 // PRICES_SHEET_ID (two values.get calls). Route a mocked Sheets URL to the
 // matching fixture. `bandRows === undefined` simulates a response with no
 // `values` key (Sheets' shape for an empty range).
+// A real values.get answer always echoes `range`; Sheets omits `values` only
+// for an empty range. `'MALFORMED'` simulates an anomalous 200 with neither.
 function sheetsJson(u, offerRows, bandRows) {
   const values = u.includes('/spreadsheets/PRICES/') ? bandRows : offerRows;
-  return new Response(JSON.stringify(values === undefined ? {} : { values }), { status: 200 });
+  if (values === 'MALFORMED') return new Response('{}', { status: 200 });
+  const body = values === undefined ? { range: 'r' } : { range: 'r', values };
+  return new Response(JSON.stringify(body), { status: 200 });
 }
 
 // Known serials (Sheets epoch 1899-12-30): 46204 = 2026-07-01, 46213 = 2026-07-10.
@@ -435,10 +439,10 @@ test('POST /price: 502 when the sheet read fails', async () => {
 });
 
 test('POST /price: a prices read with no rate rows → 502, NOT a silent 400', async () => {
-  // Regression guard for the Column-L blanking bug: an anomalous batchGet that
-  // returns only the offers range (no band range) must surface as a retryable
-  // 502 price-unavailable — never a 400 bad-dates that silently drops the
-  // price and never a cached empty-bands state. A no-offer stay is used so the
+  // Regression guard for the Column-L blanking bug: a prices read that
+  // returns no rate rows must surface as a retryable 502 price-unavailable —
+  // never a 400 bad-dates that silently drops the price, and never a cached
+  // empty-bands state.
   // path goes through standardPrice(bands).
   const real = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -508,6 +512,10 @@ test('sheet reads: offers from GSHEETS_SHEET_ID A3:N8, rates from PRICES_SHEET_I
     assert.ok(decodeURIComponent(offersUrl).includes("'Offers'!A3:N8"), offersUrl);
     assert.ok(decodeURIComponent(pricesUrl).includes("'Prices & Targets'!B3:D40"), pricesUrl);
     for (const u of [offersUrl, pricesUrl]) assert.match(u, /valueRenderOption=UNFORMATTED_VALUE/);
+    // The raw (not decoded) path must carry the fully encoded range — '&' and
+    // ':' escaped — or Sheets would cut the tab name / read the wrong range.
+    assert.ok(new URL(pricesUrl).pathname.endsWith("/values/'Prices%20%26%20Targets'!B3%3AD40"), pricesUrl);
+    assert.ok(new URL(offersUrl).pathname.endsWith("/values/'Offers'!A3%3AN8"), offersUrl);
     assert.ok(!pricesUrl.includes('A16') && !offersUrl.includes('A16'), 'old rate range no longer read');
   });
 });
@@ -545,5 +553,32 @@ test('POST /price: missing PRICES_SHEET_ID / PRICES_TAB config → 502', async (
       assert.equal(res.status, 502, drop);
       assert.equal(urls.length, 0, `${drop}: no sheet read attempted`);
     });
+  }
+});
+
+test('POST /price: a malformed offers answer (no `range`) → 502, never cached as "no offers"', async () => {
+  // Without the guard, a 200 `{}` from the offers sheet would parse as zero
+  // offers, be cached for 60s (bands are fine), and quote the full seasonal
+  // price instead of the promotion. It must fail like any other bad read.
+  let offersAnswer = 'MALFORMED';
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+    }
+    if (u.includes('sheets.googleapis.com')) return sheetsJson(u, offersAnswer, BAND_ROWS);
+    return new Response('unexpected', { status: 418 });
+  };
+  try {
+    // Inside OFFER_T2's window (9 nights, Type 2 → 600 when the offer applies).
+    const r1 = await worker.fetch(priceReq({ checkin: '2026-07-01', checkout: '2026-07-10' }), env, {});
+    assert.equal(r1.status, 502);
+    assert.equal((await r1.json()).error, 'price-unavailable');
+    offersAnswer = [OFFER_T2]; // the next read is healthy → nothing bad was cached
+    const r2 = await worker.fetch(priceReq({ checkin: '2026-07-01', checkout: '2026-07-10' }), env, {});
+    assert.deepEqual(await r2.json(), { ok: true, total: 600, applied: true });
+  } finally {
+    globalThis.fetch = real; _resetForTests(); _resetOffersCacheForTests();
   }
 });

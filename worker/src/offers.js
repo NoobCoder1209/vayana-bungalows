@@ -301,6 +301,11 @@ export function toPublicOffer(offer) {
 // One values.get read of `range` in spreadsheet `sheetId` → its rows ([] when
 // Sheets omits `values`, i.e. an empty range). Throws a generic Error on any
 // failure — never echoes the response body.
+//
+// A real values.get answer always echoes `range`. A 200 without it is a
+// malformed/partial read and THROWS (route → 502, nothing cached) instead of
+// being taken as an empty range — otherwise an anomalous `{}` from the offers
+// sheet would cache "no offers" for 60s and quote full seasonal prices.
 async function readRange(token, sheetId, range) {
   const url =
     `${SHEETS_BASE}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}` +
@@ -320,7 +325,10 @@ async function readRange(token, sheetId, range) {
   } catch {
     throw new Error('sheet-parse-failed');
   }
-  return (payload && Array.isArray(payload.values)) ? payload.values : [];
+  if (!payload || typeof payload !== 'object' || typeof payload.range !== 'string') {
+    throw new Error('sheet-read-incomplete');
+  }
+  return Array.isArray(payload.values) ? payload.values : [];
 }
 
 const quoteTab = (tab) => `'${tab.replace(/'/g, "''")}'`;

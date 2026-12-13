@@ -19,7 +19,7 @@ GSHEETS_SHEET_ID="1d_NAxImy1UbRx70os2sXxWRweduqWevQPR0v6fG7Ew8"
 # Tab name within that spreadsheet — the one with the header row already in place.
 GSHEETS_ENQUIRES_TAB="Enquires"
 
-# Tab name holding the offers table (range B3:H8). Same spreadsheet as
+# Tab name holding the offers table (range A3:N8). Same spreadsheet as
 # GSHEETS_SHEET_ID. Non-secret — also set in wrangler.toml [vars]; listed
 # here so `wrangler dev` mirrors prod config.
 GSHEETS_OFFERS_TAB="Offers"
