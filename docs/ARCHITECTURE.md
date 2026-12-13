@@ -32,7 +32,7 @@ flowchart LR
       Worker["/submit · /offers · /price"]
     end
 
-    Sheet[("Google Sheet<br/>Offers · Enquires · B1/B2/B3 tabs")]
+    Sheet[("Google Sheets<br/>Offers · Enquires (2026 sheet)<br/>Bookings · Prices & Targets (2027 sheet)")]
 
     Guest -->|loads pages| Pages
     Guest -->|reads availability| Bookings
@@ -241,13 +241,27 @@ to the client (no leaking of the service-account key, etc.).
 
 ## 7. Availability — how booked dates reach the calendar
 
-The owner records reservations on the **B1/B2/B3 2026 tabs** of the same Sheet. A
-scheduled GitHub Action turns those into a static `bookings.json` the site reads —
-so the calendar knows which nights are taken *without* any live call at page load.
+The owner records reservations on the **Bookings** tab of the 2027 spreadsheet
+("Vayana | Calendar 2027") — one row per booking, all three bungalows together:
+C Bungalow (B1/B2/B3) · D Check-in · E Check-out (`DD.MM.YYYY`). A scheduled
+GitHub Action turns those into a static `bookings.json` the site reads — so the
+calendar knows which nights are taken *without* any live call at page load.
+
+- A night N is taken when Check-in ≤ N < Check-out: the check-out day stays free
+  for the next arrival.
+- **Status (column B) decides.** These block the dates: Inquiry, Proposal sent,
+  Awaiting deposit, Confirmed, Upcoming, Checked in, Completed. These leave them
+  free: Declined, Cancelled, Refunded, Deposit kept, Partial refund, or a blank
+  status. Any other status fails the run (the list lives in
+  `scripts/fetch-bookings.mjs` — add new statuses there).
+- A malformed blocking row (missing/impossible date, unknown bungalow) or a
+  moved header fails the run, so the live calendar keeps its last good state.
+- The spreadsheet ID is set in `deploy.yml` and `refresh-bookings.yml`; the
+  service account `arapq-sheets-reader` needs Viewer on it.
 
 ```mermaid
 flowchart LR
-    Owner([Owner edits reservations<br/>on B1/B2/B3 tabs]) --> Sheet[("Google Sheet")]
+    Owner([Owner edits reservations<br/>on the Bookings tab]) --> Sheet[("2027 Google Sheet")]
     Sheet -->|"every 10 min (cron)<br/>fetch-bookings.mjs"| Action["GitHub Action:<br/>Refresh bookings"]
     Action -->|"rebuilds + deploys to Pages<br/>(NOT committed to the repo)"| JSON["public/assets/data/bookings.json<br/>{ unavailable[], checkIn[] } per bungalow"]
     JSON -->|"page load fetch"| Cal["availability-calendar.js<br/>greys out booked nights"]
@@ -318,7 +332,7 @@ straight to `main`.
 |---|---|---|
 | Edit a promotion / its discount | The **Offers tab** (rows 3–8) in the Sheet | Live within ~60s (cache) |
 | Change the standard nightly price | **Prices & Targets** (B3:D40) in the 2027 spreadsheet | Live within ~60s |
-| Change a booked-date / availability | The **B1/B2/B3 tabs** in the Sheet | Live after the 10-min refresh job |
+| Change a booked-date / availability | The **Bookings** tab in the 2027 spreadsheet | Live after the 10-min refresh job |
 | Change visible copy | `locales/en.json` **and** `bg.json` | PR → merge (deploys the site) |
 | Change a page's layout/look | that page's `index.html` + `assets/css` | PR → merge |
 | Change page behavior (calendar, form) | the module in `assets/js` | PR → merge; add/adjust tests |
