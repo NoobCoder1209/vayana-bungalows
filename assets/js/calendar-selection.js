@@ -98,11 +98,13 @@ export function shouldRetryAttempt(attemptNo, maxAttempts) {
 export function pillPresentation(state, total, nights) {
   const finitePos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
   if (state === 'priced' && Number.isFinite(total) && finitePos(nights)) {
-    // Pluralize: an offer window can lower the minimum below 5 (down to
-    // minimumToBook >= 1), so a 1-night priced stay is reachable — "1 night".
+    // Pluralize: an offer can lower the minimum below 5 (down to 1 night), so
+    // a 1-night priced stay is reachable — "1 night". Cents only when present
+    // (472.5 → "472.50", 375 → "375").
     const nightsWord = nights === 1 ? 'night' : 'nights';
+    const shown = Number.isInteger(total) ? String(total) : total.toFixed(2);
     return {
-      label: `Stay with us for ${nights} ${nightsWord}, only for ${total}€`,
+      label: `Stay with us for ${nights} ${nightsWord}, only for ${shown}€`,
       disabled: false,
       priced: true,
     };
@@ -184,29 +186,22 @@ export function nightsBetween(checkInIso, checkOutIso) {
 
 /**
  * The minimum nights required to book a given range, given the current offers.
- *
- * Normally a stay must be >= MIN_NIGHTS (5). But an offer can lower that: if
- * the selected range falls inside an offer's window enough to satisfy that
- * offer's own `minimumToBook` (Sheet column K), the range is allowed down to
- * that offer's minimum. This mirrors the server pricing gate EXACTLY
- * (worker/src/pricing.js: an offer applies when in-window nights >= minToBook),
- * so the calendar never allows a pick the /price route would then refuse the
- * offer on.
- *
- * We return the SMALLEST minimum this range qualifies for: for each offer whose
- * in-window overlap with [checkIn, checkOut) is >= its minimumToBook, that
- * offer's minimumToBook is a candidate; the lowest candidate wins, else the
- * default MIN_NIGHTS. `offers` is the public /offers payload (array of
- * { startDate, endDate, minimumToBook, ... }); a missing/empty list → MIN_NIGHTS.
- *
- * Pure (no DOM / no fetch) so it's unit-testable.
- *
- * @param {string} checkInIso   YYYY-MM-DD
- * @param {string} checkOutIso  YYYY-MM-DD (after check-in)
- * @param {Array<{startDate:string,endDate:string,minimumToBook:number}>} offers
- * @returns {number} required minimum nights for this range
+ * The default is MIN_NIGHTS; an offer can lower it for the stays it covers:
+ *   - an any-dates offer: when the range has at least its `minNights` nights
+ *     inside the offer window (the same test the Worker's pricing uses), the
+ *     minimum becomes `minNights`;
+ *   - a fixed-dates offer: when the range is EXACTLY its dates, the minimum
+ *     becomes its `nights` (so a 4-night Easter stay can be picked);
+ *   - an offer for one bungalow (B1/B2/B3) only counts on that bungalow's
+ *     calendar (`key`); with no key, only 'Any' offers count.
+ * The lowest qualifying minimum wins. `offers` is the public /offers payload; a
+ * missing/empty list → MIN_NIGHTS. Never throws.
+ * @param {string} checkInIso
+ * @param {string|null} checkOutIso
+ * @param {Array<object>} offers
+ * @param {string} [key]  'B1'|'B2'|'B3' — the calendar the range is on
  */
-export function minNightsForRange(checkInIso, checkOutIso, offers) {
+export function minNightsForRange(checkInIso, checkOutIso, offers, key) {
   const nights = nightsBetween(checkInIso, checkOutIso);
   if (nights < 1 || !Array.isArray(offers) || offers.length === 0) return MIN_NIGHTS;
 
@@ -215,10 +210,17 @@ export function minNightsForRange(checkInIso, checkOutIso, offers) {
 
   let best = MIN_NIGHTS;
   for (const offer of offers) {
-    const min = offer && offer.minimumToBook;
+    if (!offer || typeof offer.startDate !== 'string' || typeof offer.endDate !== 'string') continue;
+    if (offer.bungalow && offer.bungalow !== 'Any' && offer.bungalow !== key) continue;
+    if (offer.fixedDates) {
+      const n = offer.nights;
+      if (checkInIso === offer.startDate && checkOutIso === offer.endDate
+        && typeof n === 'number' && n >= 1 && n < best) best = n;
+      continue;
+    }
+    const min = offer.minNights;
     if (typeof min !== 'number' || !Number.isFinite(min) || min < 1) continue;
     if (min >= best) continue; // can't improve on the current best
-    if (typeof offer.startDate !== 'string' || typeof offer.endDate !== 'string') continue;
     const ws = parseIso(offer.startDate);
     const we = parseIso(offer.endDate);
     if (!ws || !we || Number.isNaN(ws.getTime()) || Number.isNaN(we.getTime())) continue;
@@ -226,8 +228,6 @@ export function minNightsForRange(checkInIso, checkOutIso, offers) {
     const overlapStart = Math.max(ci, ws.getTime());
     const overlapEnd = Math.min(co, we.getTime());
     const inWindow = Math.max(0, Math.round((overlapEnd - overlapStart) / ONE_DAY_MS));
-    // The range qualifies for this offer only if its in-window nights already
-    // meet the offer's own minimum (same test the server pricing uses).
     if (inWindow >= min) best = min;
   }
   return best;
@@ -741,7 +741,8 @@ export function initCalendarSelection() {
             // Reset the live region before re-announcing so screen readers still
             // read an identical announcement when the guest re-selects the same range.
             announce('');
-            announce(`Stay with us for ${nights} ${nightsWord}, only for ${total} euros.`);
+            const shown = Number.isInteger(total) ? String(total) : total.toFixed(2);
+            announce(`Stay with us for ${nights} ${nightsWord}, only for ${shown} euros.`);
           });
         })
         .catch((err) => {
@@ -782,7 +783,7 @@ export function initCalendarSelection() {
     if (!selection) { announce(''); return; }
     const unavailable = unavailableByKey.get(selection.key) || new Set();
     // Offers can lower the minimum for ranges inside their window (Sheet col K).
-    const minNights = minNightsForRange(selection.checkIn, selection.checkOut, offers);
+    const minNights = minNightsForRange(selection.checkIn, selection.checkOut, offers, selection.key);
     let verdict = evaluateSelection(selection, unavailable, today, minNights);
 
     if (verdict.kind === 'invalid') {
@@ -914,10 +915,14 @@ export function initCalendarSelection() {
       const monthDate = parseOfferMonth(offerMonthRaw);
       if (!monthDate) return; // junk → land at top, no scroll
       // Page that month into view (goToMonth clamps to the pickable nav bounds),
-      // then bring the calendars region on-screen. No selection, no bungalow target.
+      // then bring the calendars region on-screen. No selection is made.
       goToMonth(monthDate);
-      const firstRoot = roots[0];
-      const section = (firstRoot && firstRoot.closest('.bungalow-split')) || firstRoot;
+      // ?offerBungalow=B1|B2|B3 (an offer for one bungalow) → scroll to that
+      // bungalow's calendar; otherwise to the first one.
+      const offerKey = params.get('offerBungalow');
+      const target = (/^B[123]$/.test(offerKey || '') && roots.find((r) => r.dataset.bungalowKey === offerKey))
+        || roots[0];
+      const section = (target && target.closest('.bungalow-split')) || target;
       if (section) {
         const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         section.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });

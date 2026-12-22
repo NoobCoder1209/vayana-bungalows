@@ -15,66 +15,95 @@ import { openOfferModal } from './offer-modal.js';
 import { currentLocale } from './util/current-locale.js';
 import { formatOfferDates } from './util/offer-dates.js';
 
-// Prepend € unless the raw value already carries it (avoid €€). Returns '' for
-// a value that isn't a usable price (null/undefined/NaN/blank) so a malformed or
-// stale-shape offer can never render "€undefined"/"€NaN" — callers treat '' as
-// "no price to show". A numeric rate (the current schema) or a legacy string are
-// both accepted.
-export function euro(raw) {
-  if (raw == null || raw === '') return '';
-  const s = String(raw).trim();
-  if (s === '' || /^€?(NaN|undefined|null)$/i.test(s)) return '';
-  // Reject values with no digit at all (e.g. pure junk); a leading € is fine.
-  if (!/\d/.test(s)) return '';
-  return s.startsWith('€') ? s : `€${s}`;
+// ── Formatting helpers (shared by the card and the modal) ─────────────────
+// All copy templates are baked onto the [data-offers] container by the i18n
+// plugin (data-* attributes); the English fallbacks below apply until then.
+
+// 375 → "375", 472.5 → "472.50" (BG: "472,50"). '' for a non-usable number.
+export function formatAmount(n, locale) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '';
+  const s = Number.isInteger(n) ? String(n) : n.toFixed(2);
+  return locale === 'bg' ? s.replace('.', ',') : s;
 }
 
-// Build the localized "deal line" for an offer, shared by the card and the
-// modal so they never drift. Reads templates from the [data-offers] dataset
-// (baked at build time; English fallbacks until then), interpolating the
-// offer's own numbers. Returns '' when there's nothing to show.
-//   Type 2 → "stay minimum {min} nights get {free} free" (dataset.nightsDealLabel)
-//   Type 1 discountPct     → "{pct}% off"        (dataset.discountPctLabel)
-//   Type 1 discountPerDay  → "€{amount}/night off" (dataset.discountPerDayLabel)
-//   Type 1 discountTotal   → "€{amount} off"      (dataset.discountTotalLabel)
-export function offerDealLine(offer, ds) {
-  if (offer.type === 'Type 2') {
-    if (!(offer.minimumToBook >= 1 && offer.freeNights >= 1)) return '';
-    const tmpl = ds.nightsDealLabel || 'stay minimum {min} nights get {free} free';
-    return tmpl
-      .replace(/\{min\}/g, String(offer.minimumToBook))
-      .replace(/\{free\}/g, String(offer.freeNights));
-  }
-  if (offer.type === 'Type 1') {
-    // Each discount param is only usable when a finite positive number — a 0 /
-    // negative / NaN must not render "0% off" / "NaN% off" (same guard class as
-    // euro()). The Worker already validates these, so this is defence-in-depth.
-    const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
-    if (pos(offer.discountPct)) {
-      return (ds.discountPctLabel || '{pct}% off').replace(/\{pct\}/g, String(offer.discountPct));
-    }
-    if (pos(offer.discountPerDay)) {
-      return (ds.discountPerDayLabel || '€{amount}/night off').replace(/\{amount\}/g, String(offer.discountPerDay));
-    }
-    if (pos(offer.discountTotal)) {
-      return (ds.discountTotalLabel || '€{amount} off').replace(/\{amount\}/g, String(offer.discountTotal));
-    }
-  }
-  return '';
+// Fill {name} placeholders; unknown placeholders are left as they are.
+export function fill(tmpl, vars) {
+  return String(tmpl).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 }
 
-// Build one Price Hero card from the PUBLIC offer shape (Task 3):
-// { label, startDate, endDate, startRaw, endRaw, price, minimumToBook, type,
-//   (Type 2: paidNights, freeNights | Type 1: one of discountPct/PerDay/Total) }.
-// `price` (per-night, a Number) drives the hero and is always rendered.
-// `index` is the card's position among the rendered offers (for the CTA's
-// data-offer-index, useful for tests/debugging).
+// A price in the page's style: EN "€375", BG "375 €" (template priceLabel).
+export function money(n, ds, locale) {
+  const amount = formatAmount(n, locale);
+  return amount ? fill(ds.priceLabel || '€{amount}', { amount }) : '';
+}
+
+export const offerTitle = (offer, locale) =>
+  (locale === 'bg' ? offer.titleBg : offer.titleEn) || offer.titleEn || offer.titleBg || '';
+
+// The site's own name for a bungalow (Cherry Blossom / Lemon / Olive).
+const BUNGALOW_FALLBACK = { B1: 'Cherry Blossom', B2: 'Lemon', B3: 'Olive' };
+export function bungalowName(key, ds) {
+  return ds[`bungalow${key}Name`] || BUNGALOW_FALLBACK[key] || '';
+}
+
+// "Lemon bungalow" for a bungalow offer, "Any bungalow" otherwise.
+export function offerBungalowLine(offer, ds) {
+  if (!offer.bungalow || offer.bungalow === 'Any') return ds.anyBungalowLabel || 'Any bungalow';
+  return fill(ds.bungalowLabel || '{name} bungalow', { name: bungalowName(offer.bungalow, ds) });
+}
+
+// "4 nights, these dates only" (fixed) / "min. 7 nights" (any dates).
+export function offerKindLine(offer, ds) {
+  if (offer.fixedDates) return fill(ds.fixedNightsLabel || '{nights} nights, these dates only', { nights: offer.nights });
+  return fill(ds.minNightsLabel || 'min. {min} nights', { min: offer.minNights });
+}
+
+// Deal wording (the md's table). Free nights: stay N, pay for N − amount, where
+// N is the fixed period's nights or Min nights.
+function dealVars(offer, locale) {
+  const amount = formatAmount(offer.amount, locale);
+  return { amount, nights: offer.nights, paid: offer.nights - offer.amount, free: offer.amount };
+}
+const DEAL_KEYS = {
+  '% off': ['badgePctLabel', '−{amount}%', 'dealPctLabel', '{amount}% off every night'],
+  '€ off per night': ['badgePerNightLabel', '−€{amount} / night', 'dealPerNightLabel', '€{amount} off every night'],
+  '€ off the stay': ['badgeStayLabel', '−€{amount}', 'dealStayLabel', '€{amount} off your stay'],
+  'Free nights': ['badgeFreeLabel', '{paid}+{free}', 'dealFreeLabel', 'Stay {nights} nights, pay for {paid}'],
+};
+export function offerBadge(offer, ds, locale) {
+  const k = DEAL_KEYS[offer.deal];
+  return k ? fill(ds[k[0]] || k[1], dealVars(offer, locale)) : '';
+}
+export function offerDealLine(offer, ds, locale) {
+  const k = DEAL_KEYS[offer.deal];
+  return k ? fill(ds[k[2]] || k[3], dealVars(offer, locale)) : '';
+}
+
+// The card's prices: list price struck, offer price as the hero ("from …" for
+// any-dates offers — they're for the shortest stay), and the saving.
+export function offerPrices(offer, ds, locale, { prefix = true } = {}) {
+  const from = offer.fixedDates || !prefix ? '' : `${ds.fromLabel || 'from'} `;
+  const hero = money(offer.offerPrice, ds, locale);
+  const struck = offer.saving > 0 ? money(offer.listPrice, ds, locale) : '';
+  const saved = offer.saving > 0 ? money(offer.saving, ds, locale) : '';
+  return {
+    struck: struck ? from + struck : '',
+    hero: hero ? from + hero : '',
+    save: saved ? fill(ds.saveLabel || 'You save {amount}', { amount: saved }) : '',
+  };
+}
+
+// Build one offer card from the public /offers shape:
+// { titleBg, titleEn, bungalow, startDate, endDate, fixedDates, minNights,
+//   nights, deal, amount, listPrice, offerPrice, saving }.
 function buildCard(container, offer, index) {
   const ds = container.dataset;
+  const locale = currentLocale();
   const card = document.createElement('article');
   card.className = 'offer-card';
 
   const add = (cls, text) => {
+    if (!text) return null;
     const el = document.createElement('p');
     el.className = cls;
     el.textContent = text;
@@ -82,48 +111,33 @@ function buildCard(container, offer, index) {
     return el;
   };
 
-  // No discount banner: the new schema has no before/after prices or a
-  // percentage banner. Type-1 discount framing is shown by offerDealLine below.
+  add('offer-card__eyebrow', formatOfferDates(offer, locale));
+  add('offer-card__title', offerTitle(offer, locale));
+  add('offer-card__badge', offerBadge(offer, ds, locale));
+  // On the card "from" is its own small label (the hero number is large).
+  const prices = offerPrices(offer, ds, locale, { prefix: false });
+  if (!offer.fixedDates && prices.hero) add('offer-card__from', ds.fromLabel || 'from');
+  add('offer-card__struck', prices.struck);
+  add('offer-card__hero', prices.hero);
+  add('offer-card__save', prices.save);
 
-  // Eyebrow: localized dates from the offer object (formatOfferDates now takes
-  // the offer, resolving ISO range → pretty, or falling back to raw verbatim).
-  const eyebrow = formatOfferDates(offer, currentLocale());
-  if (eyebrow) add('offer-card__eyebrow', eyebrow);
-
-  // Struck price (DORMANT): no priceBefore in the new shape → not rendered.
-
-  // Hero: generic per-night price, e.g. "€100". The public /offers payload
-  // sends `price` (the resolved tier value; the tier NAME + High/Mid/Low
-  // structure are hidden by the Worker). euro() returns '' for a malformed/
-  // stale value, so we skip the element rather than render "€NaN".
-  const heroText = euro(offer.price);
-  if (heroText) add('offer-card__hero', heroText);
-
-  // Save pill (DORMANT): no savings data in the new shape → not rendered.
-
-  // Deal line — depends on the offer type:
-  //   Type 2 → "stay minimum {min} nights get {free} free" (night counts).
-  //   Type 1 → per-mechanism discount framing ("20% off" / "€10/night off" /
-  //            "€50 off"), from the single discount param the payload carries.
-  // Templates come from the [data-offers] dataset (localized at build time);
-  // English fallbacks until baked. A divider precedes whichever line renders.
-  const dealText = offerDealLine(offer, ds);
+  const dealText = offerDealLine(offer, ds, locale);
   if (dealText) {
     const d = document.createElement('span');
     d.className = 'offer-card__divider';
     card.append(d);
     add('offer-card__nights', dealText);
   }
+  add('offer-card__meta', offerKindLine(offer, ds));
+  if (offer.bungalow && offer.bungalow !== 'Any') add('offer-card__bungalow', offerBungalowLine(offer, ds));
 
-  // Gold pill CTA → opens the offer detail modal (offer-modal.js) with the
-  // full offer + templated rules. A <button> (not <a>) because it triggers
-  // in-page UI, not navigation. The offer object is captured in the click
-  // closure; data-offer-index is kept for tests/debugging.
+  // Gold pill CTA → opens the offer detail modal (offer-modal.js). A <button>
+  // (not <a>) because it triggers in-page UI, not navigation.
   const cta = document.createElement('button');
   cta.type = 'button';
   cta.className = 'offer-card__cta btn btn-primary';
   cta.setAttribute('data-offer-index', String(index));
-  cta.textContent = ds.ctaLabel || 'Check the offer';
+  cta.textContent = ds.ctaLabel || 'View details';
   cta.addEventListener('click', () => openOfferModal(offer, cta));
   card.append(cta);
 
@@ -147,8 +161,7 @@ export function renderOffers(container, offers) {
   if (typeof container.replaceChildren === 'function') container.replaceChildren();
   else if (Array.isArray(container.children)) container.children.length = 0;
 
-  // The Worker (Task 1) already returns only eligible offers, so render them
-  // all — no client-side re-filter on any (now-dead) field.
+  // The Worker already returns only the offers to show, so render them all.
   const shown = offers || [];
 
   if (shown.length === 0) {

@@ -398,6 +398,23 @@ test('pillPresentation: loading → spinner label, disabled (guest waits)', () =
   });
 });
 
+test('minNightsForRange: a bungalow offer lowers the minimum only on that bungalow\'s calendar', () => {
+  const offers = [{ ...OFFER_3N, bungalow: 'B2' }];
+  assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', offers, 'B2'), 3);
+  assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', offers, 'B1'), 5);
+  assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', offers), 5, 'no calendar given → only Any offers count');
+});
+
+test('minNightsForRange: a fixed-dates offer allows exactly its own dates', () => {
+  const easter = { bungalow: 'Any', fixedDates: true, startDate: '2027-04-30', endDate: '2027-05-04', nights: 4, minNights: null };
+  assert.equal(L.minNightsForRange('2027-04-30', '2027-05-04', [easter], 'B1'), 4);
+  assert.equal(L.minNightsForRange('2027-05-01', '2027-05-04', [easter], 'B1'), 5, 'not the exact dates');
+});
+
+test('pillPresentation: a total with cents shows two decimals (472.5 → "472.50€")', () => {
+  assert.equal(L.pillPresentation('priced', 472.5, 5).label, 'Stay with us for 5 nights, only for 472.50€');
+});
+
 test('pillPresentation: priced → "…for N nights, only for X€", enabled, priced', () => {
   assert.deepEqual(L.pillPresentation('priced', 375, 6), {
     label: 'Stay with us for 6 nights, only for 375€', disabled: false, priced: true,
@@ -405,8 +422,8 @@ test('pillPresentation: priced → "…for N nights, only for X€", enabled, pr
 });
 
 test('pillPresentation: priced with nights === 1 → singular "night" (offer can lower the min below 5)', () => {
-  // An offer window can lower the booking minimum to minimumToBook >= 1, so a
-  // 1-night priced stay is reachable and must read "1 night", not "1 nights".
+  // An offer can lower the booking minimum to 1 night, so a 1-night priced
+  // stay is reachable and must read "1 night", not "1 nights".
   assert.deepEqual(L.pillPresentation('priced', 90, 1), {
     label: 'Stay with us for 1 night, only for 90€', disabled: false, priced: true,
   });
@@ -606,11 +623,11 @@ test('parseOfferMonth: 2-digit year (JS 1900-mapping trap) → null', () => {
 
 // ── minNightsForRange (offer-lowered minimum) ────────────────────────────────
 //
-// An offer whose window contains the range enough to satisfy its minimumToBook
-// (Sheet col K) lowers the required minimum for that range; else the default 5.
-// Mirrors the server pricing gate (inWindow >= minToBook).
+// An any-dates offer whose window holds at least its minNights of the range
+// lowers the required minimum for that range; else the default 5. Mirrors the
+// Worker's pricing gate (offer nights >= Min nights).
 
-const OFFER_3N = { startDate: '2026-09-10', endDate: '2026-09-20', minimumToBook: 3 };
+const OFFER_3N = { bungalow: 'Any', fixedDates: false, startDate: '2026-09-10', endDate: '2026-09-20', minNights: 3 };
 
 test('minNightsForRange: no offers → default MIN_NIGHTS (5)', () => {
   assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', []), 5);
@@ -635,8 +652,8 @@ test('minNightsForRange: range only partially overlapping the window (in-window 
 
 test('minNightsForRange: multiple offers → the lowest qualifying minimum wins', () => {
   const offers = [
-    { startDate: '2026-09-10', endDate: '2026-09-20', minimumToBook: 4 },
-    { startDate: '2026-09-10', endDate: '2026-09-20', minimumToBook: 3 },
+    { startDate: '2026-09-10', endDate: '2026-09-20', minNights: 4 },
+    { startDate: '2026-09-10', endDate: '2026-09-20', minNights: 3 },
   ];
   // 12→15 = 3 in-window nights: qualifies for the min-3 offer (>=3) but NOT the
   // min-4 offer (3 < 4) → 3.
@@ -644,7 +661,7 @@ test('minNightsForRange: multiple offers → the lowest qualifying minimum wins'
 });
 
 test('minNightsForRange: offer min ABOVE 5 does not raise the floor (never exceeds default)', () => {
-  const offers = [{ startDate: '2026-09-10', endDate: '2026-09-20', minimumToBook: 7 }];
+  const offers = [{ startDate: '2026-09-10', endDate: '2026-09-20', minNights: 7 }];
   // A 6-night in-window range doesn't meet the 7-night offer min, and we never
   // raise above the default 5 → stays 5 (offers only ever LOWER the floor).
   assert.equal(L.minNightsForRange('2026-09-11', '2026-09-17', offers), 5);
@@ -653,8 +670,8 @@ test('minNightsForRange: offer min ABOVE 5 does not raise the floor (never excee
 test('minNightsForRange: ignores malformed offers (missing/NaN min or dates)', () => {
   const offers = [
     { startDate: '2026-09-10', endDate: '2026-09-20' },           // no min
-    { startDate: 'nope', endDate: '2026-09-20', minimumToBook: 3 }, // bad date
-    { minimumToBook: 3 },                                          // no dates
+    { startDate: 'nope', endDate: '2026-09-20', minNights: 3 }, // bad date
+    { minNights: 3 },                                          // no dates
   ];
   assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', offers), 5);
 });
@@ -714,6 +731,6 @@ test('minNightsForRange: exact-boundary — checkout ON endDate counts endDate-1
 });
 
 test('minNightsForRange: reversed offer window (startDate > endDate) never lowers the floor', () => {
-  const bad = { startDate: '2026-09-20', endDate: '2026-09-10', minimumToBook: 3 };
+  const bad = { startDate: '2026-09-20', endDate: '2026-09-10', minNights: 3 };
   assert.equal(L.minNightsForRange('2026-09-12', '2026-09-15', [bad]), 5);
 });

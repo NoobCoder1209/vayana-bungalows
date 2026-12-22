@@ -46,7 +46,7 @@ the calendar show *every* day as available — an error rendered as a misleading
 | HTTP | `error` code | Trigger | file:line |
 |---|---|---|---|
 | 405 | `method` | non-GET | `worker/src/index.js:75` |
-| 502 | `offers-unavailable` | **~10 causes collapsed**: sheet config missing (`GSHEETS_SHEET_ID`/`GSHEETS_OFFERS_TAB`/`PRICES_SHEET_ID`/`PRICES_TAB`), SA JSON missing/invalid, key-import fail, JWT sign fail, token fetch/exchange/parse/shape fail, offers **or prices** sheet fetch/read/parse fail, `sheet-read-incomplete` (a 200 with no `range`) | `worker/src/index.js:84`; upstream throws `sheets.js:38,40,48,73,87,91,97,101`, `offers.js` `readRange()` / `fetchSheetData()` |
+| 502 | `offers-unavailable` | **~10 causes collapsed**: sheet config missing (`DATA_SHEET_ID`/`PRICES_TAB`/`OFFERS_TAB`), a required Website offers header missing (`offers-header-missing`), SA JSON missing/invalid, key-import fail, JWT sign fail, token fetch/exchange/parse/shape fail, offers **or prices** sheet fetch/read/parse fail, `sheet-read-incomplete` (a 200 with no `range`) | `worker/src/index.js:84`; upstream throws `sheets.js:38,40,48,73,87,91,97,101`, `offers.js` `readRange()` / `fetchSheetData()` |
 
 ### `POST /price`
 

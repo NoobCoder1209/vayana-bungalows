@@ -53,6 +53,11 @@ const INTL_LOCALE = { en: 'en-GB', bg: 'bg-BG' };
 const MONTH_WIDTH = { bg: 'long' };
 
 // Format one UTC ISO date as "15 Jun 2027" (EN) / "15 юни 2027" (BG, no era).
+// One date, localized ("30 Apr 2027" / "30 април 2027"); '' if not a real date.
+export function formatOfferDate(iso, locale) {
+  return formatOne(iso, locale);
+}
+
 function formatOne(iso, locale) {
   const dt = toRealDate(iso);
   if (!dt) return '';
