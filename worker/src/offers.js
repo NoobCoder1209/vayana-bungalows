@@ -1,46 +1,19 @@
-// Google Sheets reads for /offers and /price.
+// Google Sheets reads for /offers and /price — all from the 2027 spreadsheet
+// ("Vayana | Calendar 2027", DATA_SHEET_ID), two values.get calls in parallel
+// under valueRenderOption=UNFORMATTED_VALUE (dates → serials, ticks → booleans):
+//   - Prices & Targets B3:D52 — seasonal rates (B Start · C End incl. · D €/night);
+//   - Website offers  A2:N52 — the offers (row 2 = headers, found BY NAME).
+// Columns L (Note) and M (Kind) are never used; nothing past N is read.
 //
-// Two values.get calls under valueRenderOption=UNFORMATTED_VALUE (real dates
-// come back as numeric serials, prices/nights as numbers), run in parallel:
-//   - the offers block  — GSHEETS_SHEET_ID, tab GSHEETS_OFFERS_TAB, A3:N8;
-//   - the seasonal rates — PRICES_SHEET_ID, tab PRICES_TAB, B3:D40
-//     (the 2027 "Prices & Targets" sheet: B Start · C End · D €/night; column A
-//     is a label, rows 1–2 are a season summary + header and are not read).
-// parseOffers returns only the ELIGIBLE offers (see its gate); parseRateBands
-// returns the seasonal per-night bands (see standardPrice in pricing.js). Both
-// reads use getAccessToken() from sheets.js (same JWT service-account flow, same
-// module-scoped token cache), so the service account must have at least Viewer
-// on BOTH spreadsheets. Like sheets.js, every catch logs ONLY a generic
-// string — never err.message — because a stack trace could carry
+// Reuses getAccessToken() from sheets.js (same service account), so that
+// account needs at least Viewer on the 2027 file. Every catch logs ONLY a
+// generic string — never err.message — because a stack trace could carry
 // service-account private-key fragments.
-//
-// The offer objects parseOffers returns are the INTERNAL shape (they carry the
-// raw tier rate + discount parameters + type, which the /price engine needs).
-// The /offers route projects each via toPublicOffer before sending to the
-// browser, exposing only a generic per-night `price` and hiding the tier NAME
-// and the High/Mid/Low structure.
 
 import { getAccessToken } from './sheets.js';
+import { standardPrice, priceWithOffer } from './pricing.js';
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
-
-// Column layout of the A3:N8 range, as row-array indices (A is index 0).
-const COL = {
-  label: 0,          // A "Offer 1" (display/debug)
-  startDate: 1,      // B real date serial | free text | blank
-  endDate: 2,        // C real date serial | blank
-  highPrice: 3,      // D per-night High tier
-  midPrice: 4,       // E per-night Mid tier
-  lowPrice: 5,       // F per-night Low tier
-  priceTier: 6,      // G "High" | "Mid" | "Low"
-  discountPct: 7,    // H Type-1: whole-number % (20 = 20% off)
-  discountPerDay: 8, // I Type-1: fixed € off per in-window night
-  discountTotal: 9,  // J Type-1: flat € off the in-window portion
-  minimumToBook: 10, // K number
-  paidNights: 11,    // L number
-  freeNights: 12,    // M number (= K − L)
-  type: 13,          // N "Type 1" | "Type 2" | empty(hide)
-};
 
 // Google Sheets serial epoch is 1899-12-30 (UTC). day 1 = 1899-12-31.
 const SHEETS_EPOCH_MS = Date.UTC(1899, 11, 30);
@@ -63,129 +36,6 @@ export function serialToISO(serial) {
   return iso;
 }
 
-// Coerce a cell to a finite number, or null. Numbers pass through; strings
-// (e.g. a formatted "100.00€" that leaked past UNFORMATTED_VALUE) have their
-// non-numeric characters stripped before parsing.
-function toNumber(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  if (typeof raw === 'string') {
-    const cleaned = raw.replace(/[^0-9.\-]/g, '');
-    if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;
-    const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
-// The Type 1/2 cell (column N) → 'Type 1' | 'Type 2' | null. Case/space
-// insensitive; anything else (blank, junk) → null, which hides the offer.
-function resolveType(raw) {
-  if (typeof raw !== 'string') return null;
-  const t = raw.trim().toLowerCase();
-  if (t === 'type 1') return 'Type 1';
-  if (t === 'type 2') return 'Type 2';
-  return null;
-}
-
-// Map a Price Tier label to its canonical form + the price-column index that
-// holds the rate for that tier. Case-insensitive. Returns null for unknown.
-const TIERS = {
-  high: { tier: 'High', col: COL.highPrice },
-  mid: { tier: 'Mid', col: COL.midPrice },
-  low: { tier: 'Low', col: COL.lowPrice },
-};
-function resolveTier(raw) {
-  if (typeof raw !== 'string') return null;
-  return TIERS[raw.trim().toLowerCase()] || null;
-}
-
-/**
- * Map + filter the raw Sheets `values` 2-D array into internal Offer objects.
- * An offer is returned ONLY if ALL eligibility rules hold; else it is silently
- * dropped (never throws). Rules:
- *  1. Type 1/2 (N) resolves to 'Type 1' or 'Type 2' (blank/junk → drop).
- *  2. Real Start (B) AND End (C) dates (both parse to real serials).
- *  3. Price Tier (G) ∈ {High,Mid,Low} AND matching D/E/F price > 0 → rate.
- *  4. minimumToBook (K) ≥ 1.
- *  5a. Type 1 → EXACTLY ONE of Discount% (H) / per-day (I) / total (J) present,
- *      and valid (%: whole 1..99; per-day/total: > 0).
- *  5b. Type 2 → paidNights (L) ≥ 1 AND paid + free === minimumToBook.
- * Order preserved. The returned object is the INTERNAL shape (carries rate +
- * the discount param + type); the /offers route projects it to a public shape
- * that omits rate/tier/discount params.
- */
-export function parseOffers(rows) {
-  if (!Array.isArray(rows)) return [];
-  const offers = [];
-  for (const row of rows) {
-    if (!Array.isArray(row)) continue;
-
-    // 1. Type 1/2 (N) — the enable + method selector in one dropdown.
-    const type = resolveType(row[COL.type]);
-    if (!type) continue;
-
-    // 2. Real Start AND End dates
-    const startDate = serialToISO(row[COL.startDate]);
-    const endDate = serialToISO(row[COL.endDate]);
-    if (startDate === null || endDate === null) continue;
-
-    // 3. Price tier → rate
-    const resolved = resolveTier(row[COL.priceTier]);
-    if (!resolved) continue;
-    const rate = toNumber(row[resolved.col]);
-    if (rate === null || rate <= 0) continue;
-
-    // 4. minimumToBook ≥ 1
-    const minimumToBook = toNumber(row[COL.minimumToBook]);
-    if (minimumToBook === null || minimumToBook < 1) continue;
-
-    // Common numeric fields
-    const paidNights = toNumber(row[COL.paidNights]);
-    const freeNights = toNumber(row[COL.freeNights]);
-    const label = typeof row[COL.label] === 'string'
-      ? row[COL.label] : String(row[COL.label] ?? '');
-
-    const base = {
-      label,
-      startDate,
-      endDate,
-      // For eligible offers B/C are real dates, so raw mirrors the ISO source.
-      startRaw: startDate,
-      endRaw: endDate,
-      rate,
-      tier: resolved.tier,
-      minimumToBook,
-      type,
-    };
-
-    if (type === 'Type 2') {
-      // 5b. pay-X-get-Y-free: paid ≥ 1 and paid + free === minimumToBook.
-      if (paidNights === null || paidNights < 1) continue;
-      if (freeNights === null || paidNights + freeNights !== minimumToBook) continue;
-      offers.push({ ...base, paidNights, freeNights });
-      continue;
-    }
-
-    // type === 'Type 1' — 5a. exactly one discount mechanism, valid.
-    const pct = toNumber(row[COL.discountPct]);
-    const perDay = toNumber(row[COL.discountPerDay]);
-    const total = toNumber(row[COL.discountTotal]);
-    const present = [pct, perDay, total].filter((v) => v !== null);
-    if (present.length !== 1) continue;
-    if (pct !== null) {
-      if (!(Number.isInteger(pct) && pct >= 1 && pct <= 99)) continue;
-      offers.push({ ...base, discountPct: pct });
-    } else if (perDay !== null) {
-      if (!(perDay > 0)) continue;
-      offers.push({ ...base, discountPerDay: perDay });
-    } else {
-      if (!(total > 0)) continue;
-      offers.push({ ...base, discountTotal: total });
-    }
-  }
-  return offers;
-}
-
 // A text date in the sheet's display format 'DD.MM.YYYY' (what a cell typed as
 // plain text returns even under UNFORMATTED_VALUE) → ISO, or null. Round-trip
 // validated, so an impossible date like 31.02.2027 is rejected.
@@ -206,7 +56,7 @@ const bandDateToISO = (raw) => serialToISO(raw) ?? dmyToISO(raw);
 // A rate-band price cell: a number, or text like "75.00 €" / "75,00 €". Text
 // must be a plain amount once the € sign and spaces are removed (a decimal
 // comma is accepted); anything else → null so the row is dropped rather than
-// misread (toNumber would turn "75,00" into 7500).
+// misread (stripping symbols naively would turn "75,00" into 7500).
 function bandPrice(raw) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
   if (typeof raw !== 'string') return null;
@@ -216,7 +66,7 @@ function bandPrice(raw) {
 }
 
 /**
- * Parse the seasonal rate-band table (prices sheet B3:D40) into
+ * Parse the seasonal rate-band table (Prices & Targets B3:D52) into
  * `[{ startISO, endISO, rate }]`. Each row is `Start Date | End Date | Night
  * Price`. Under UNFORMATTED_VALUE real dates are serials and the price a
  * number; text cells ('01.04.2027', '75.00 €') are accepted too. A row is
@@ -263,39 +113,121 @@ export function minBandRate(bands) {
   return min === Infinity ? null : Math.round(min);
 }
 
+// Today's date in Bulgaria ('YYYY-MM-DD'), the day the owner sees in the sheet.
+export function todayInSofia(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Sofia', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now);
+}
+
+const addDays = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const dayDiff = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// Header names in the Website offers tab (row 2). Found by name, so a column
+// can move. All are required; a missing one fails the read (route → 502).
+const OFFER_HEADERS = {
+  onSite: 'On site', titleBg: 'Title (BG)', titleEn: 'Title (EN)', bungalow: 'Bungalow',
+  start: 'Stay from', end: 'Stay to', showUntil: 'Show until', deal: 'Deal', amount: 'Amount',
+  fixed: 'Fixed dates', minNights: 'Min nights', status: 'Status',
+};
+
+// The only Deal values (matched exactly); anything else hides the row.
+export const DEALS = ['% off', '€ off per night', '€ off the stay', 'Free nights'];
+
+const cellDate = bandDateToISO;
+const cellTicked = (raw) => raw === true || (typeof raw === 'string' && raw.trim().toUpperCase() === 'TRUE');
+const cellBlank = (raw) => raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '');
+const cellText = (raw) => (cellBlank(raw) ? '' : String(raw).trim());
+function cellNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const t = raw.replace(/[\s\u00a0€%]/g, '').replace(',', '.');
+  return /^\d+(?:\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
 /**
- * Project an INTERNAL offer object to the PUBLIC shape sent to the browser via
- * /offers. Hides the tier STRUCTURE — the tier name ('Mid') and the fact that
- * three tiers (High/Mid/Low) exist and how they're derived. The resolved
- * per-night value is exposed as a generic `price` (owner wants the selected
- * price shown, just not which tier it is or the alternatives).
- *
- * Kept: label, dates, generic `price`, type, minimumToBook, and the deal
- * framing — Type 2 → paid/free night COUNTS ('stay N get M free'); Type 1 →
- * the single discount param for '20% off' / '€10/night' / '€50 off' framing.
- * Dropped: `rate` (renamed to `price`), `tier`.
+ * The Website offers tab → the offers the site may show, in sheet order (the
+ * higher row wins in /price). A row is shown only when ALL hold:
+ *   1. On site (A) is ticked AND Status (N) is exactly "On site" — the sheet's
+ *      own checks (problems, fully booked fixed dates, expiry);
+ *   2. the Worker's own re-check of the row: real dates (Stay to after Stay
+ *      from), one of the four Deals, Amount > 0 (% below 100; Free nights a
+ *      whole number below the nights), Fixed dates XOR Min nights (a whole
+ *      number that fits the window), both titles, bungalow Any/B1/B2/B3, and
+ *      every night of the example stay priced in Prices & Targets;
+ *   3. a safety net for Status going stale (TODAY() only recalculates when the
+ *      file does): today in Bulgaria must be on or before the last show day —
+ *      Show until (G) if filled, else Stay from (fixed) or Stay to − 1 (any).
+ * The example stay — whole window (fixed) or Min nights from Stay from (any) —
+ * gives the card's listPrice / offerPrice / saving, priced by the same engine
+ * as /price so the card and the calendar always agree.
+ * @param {Array<Array>} rows  values from A2:N52 (rows[0] = header row)
+ * @param {Array} bands        parsed Prices & Targets bands
+ * @param {string} todayISO    today in Bulgaria
  */
-export function toPublicOffer(offer) {
-  const pub = {
-    label: offer.label,
-    startDate: offer.startDate,
-    endDate: offer.endDate,
-    startRaw: offer.startRaw,
-    endRaw: offer.endRaw,
-    price: offer.rate,           // generic per-night price (tier value; tier NAME hidden)
-    minimumToBook: offer.minimumToBook,
-    type: offer.type,
-  };
-  if (offer.type === 'Type 2') {
-    pub.paidNights = offer.paidNights;
-    pub.freeNights = offer.freeNights;
-  } else if (offer.type === 'Type 1') {
-    // Carry whichever single discount param is present, for card framing.
-    if (offer.discountPct !== undefined) pub.discountPct = offer.discountPct;
-    if (offer.discountPerDay !== undefined) pub.discountPerDay = offer.discountPerDay;
-    if (offer.discountTotal !== undefined) pub.discountTotal = offer.discountTotal;
+export function parseWebsiteOffers(rows, bands, todayISO) {
+  const header = (Array.isArray(rows) && Array.isArray(rows[0]) ? rows[0] : []).map(cellText);
+  const col = {};
+  for (const [key, name] of Object.entries(OFFER_HEADERS)) {
+    const i = header.indexOf(name);
+    if (i === -1) throw new Error('offers-header-missing');
+    col[key] = i;
   }
-  return pub;
+  const out = [];
+  for (const row of rows.slice(1)) {
+    if (!Array.isArray(row)) continue;
+    const get = (k) => row[col[k]];
+    if (!cellTicked(get('onSite')) || cellText(get('status')) !== 'On site') continue;
+
+    const titleBg = cellText(get('titleBg'));
+    const titleEn = cellText(get('titleEn'));
+    if (!titleBg || !titleEn) continue;
+
+    const b = cellText(get('bungalow')).toUpperCase();
+    const bungalow = b === '' || b === 'ANY' ? 'Any' : (['B1', 'B2', 'B3'].includes(b) ? b : null);
+    if (!bungalow) continue;
+
+    const startDate = cellDate(get('start'));
+    const endDate = cellDate(get('end'));
+    if (!startDate || !endDate || endDate <= startDate) continue;
+    const window = dayDiff(startDate, endDate);
+
+    let showUntil = null;
+    if (!cellBlank(get('showUntil'))) {
+      showUntil = cellDate(get('showUntil'));
+      if (!showUntil) continue;
+    }
+
+    const deal = cellText(get('deal'));
+    if (!DEALS.includes(deal)) continue;
+    const amount = cellNumber(get('amount'));
+    if (amount === null || amount <= 0) continue;
+    if (deal === '% off' && amount >= 100) continue;
+
+    const fixedDates = cellTicked(get('fixed'));
+    let minNights = null;
+    if (fixedDates) {
+      if (!cellBlank(get('minNights'))) continue;
+    } else {
+      minNights = cellNumber(get('minNights'));
+      if (!Number.isInteger(minNights) || minNights < 1 || minNights > window) continue;
+    }
+    const nights = fixedDates ? window : minNights;
+    if (deal === 'Free nights' && (!Number.isInteger(amount) || amount >= nights)) continue;
+
+    const lastShowDay = showUntil ?? (fixedDates ? startDate : addDays(endDate, -1));
+    if (todayISO > lastShowDay) continue;
+
+    const offer = { titleBg, titleEn, bungalow, startDate, endDate, fixedDates, minNights, nights, deal, amount };
+    const exampleOut = addDays(startDate, nights);
+    if (fixedDates && !standardPrice(startDate, endDate, bands)) continue; // every fixed night priced
+    const list = standardPrice(startDate, exampleOut, bands);
+    const priced = priceWithOffer(offer, startDate, exampleOut, bands);
+    if (!list || !priced) continue;
+    out.push({ ...offer, listPrice: list.total, offerPrice: priced.total, saving: round2(list.total - priced.total) });
+  }
+  return out;
 }
 
 // One values.get read of `range` in spreadsheet `sheetId` → its rows ([] when
@@ -331,32 +263,27 @@ async function readRange(token, sheetId, range) {
   return Array.isArray(payload.values) ? payload.values : [];
 }
 
+
 const quoteTab = (tab) => `'${tab.replace(/'/g, "''")}'`;
 
 /**
- * Read the offers block (GSHEETS_SHEET_ID · GSHEETS_OFFERS_TAB · A3:N8) and the
- * seasonal rate table (PRICES_SHEET_ID · PRICES_TAB · B3:D40) in parallel and
- * return `{ offers, bands }` (internal offer shape + parsed rate bands). Throws
- * a generic Error on any failure (config/token/fetch/parse) — the route turns
- * that into a 502 without leaking. There is deliberately NO fallback to the
- * old rate table: an unreadable prices sheet must fail loudly (502), never
- * quietly quote last season's prices.
- *
- * An empty rate table (no usable rows) is returned as `bands: []`; the cache
- * below refuses to keep it and the /price route answers 502, so a transient
- * bad read self-heals on the next request.
+ * Read Prices & Targets (B3:D52) and Website offers (A2:N52) from the 2027
+ * spreadsheet in parallel → `{ offers, bands }`. Throws a generic Error on any
+ * failure (config/token/fetch/parse/missing header) — the routes turn that
+ * into a 502 without leaking. No fallback to old data: an unreadable sheet
+ * fails loudly rather than quote stale prices or offers.
  */
-export async function fetchSheetData(env) {
-  if (!env.GSHEETS_SHEET_ID || !env.GSHEETS_OFFERS_TAB
-      || !env.PRICES_SHEET_ID || !env.PRICES_TAB) {
+export async function fetchSheetData(env, now = new Date()) {
+  if (!env.DATA_SHEET_ID || !env.PRICES_TAB || !env.OFFERS_TAB) {
     throw new Error('sheet-config-missing');
   }
   const token = await getAccessToken(env);
-  const [offerRows, bandRows] = await Promise.all([
-    readRange(token, env.GSHEETS_SHEET_ID, `${quoteTab(env.GSHEETS_OFFERS_TAB)}!A3:N8`),
-    readRange(token, env.PRICES_SHEET_ID, `${quoteTab(env.PRICES_TAB)}!B3:D40`),
+  const [bandRows, offerRows] = await Promise.all([
+    readRange(token, env.DATA_SHEET_ID, `${quoteTab(env.PRICES_TAB)}!B3:D52`),
+    readRange(token, env.DATA_SHEET_ID, `${quoteTab(env.OFFERS_TAB)}!A2:N52`),
   ]);
-  return { offers: parseOffers(offerRows), bands: parseRateBands(bandRows) };
+  const bands = parseRateBands(bandRows);
+  return { offers: parseWebsiteOffers(offerRows, bands, todayInSofia(now)), bands };
 }
 
 // Module-scoped 60s cache of the parsed offers + rate bands, shared by the
