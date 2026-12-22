@@ -340,6 +340,10 @@ export function initEnquiry() {
   // ?price= that lands here so the enquiry records the end price. Absent on
   // direct visits; like bungalow, excluded from the missing-element bail below.
   const priceInput = form.querySelector('[data-enquiry-price]');
+  // Optional — a fixed-dates offer's ?offerBungalow= (Any|B1|B2|B3) and the
+  // note that tells the guest the dates are fixed and which bungalow it's for.
+  const offerBungalowInput = form.querySelector('[data-enquiry-offer-bungalow]');
+  const offerNote = form.querySelector('[data-enquiry-offer-note]');
   const modal = document.getElementById('enquiry-modal');
 
   // Hard requirements: bail and warn on any missing element so future
@@ -539,13 +543,13 @@ export function initEnquiry() {
   }
 
   // URL-param pre-fill: `?price=<bare number>` populates the invisible price
-  // field from the /stay/ pill (computed stay price) or the Offers modal (offer
-  // after-price). Accept a plain integer only (client-side hygiene; the Worker
-  // re-sanitises to digits). Junk, missing, or the field itself absent leaves it
+  // field from the /stay/ pill (computed stay price) or a fixed-dates offer (its
+  // offer price). Accept a plain amount with up to 2 decimals (client-side
+  // hygiene; the Worker re-validates). Junk, missing, or the field itself absent leaves it
   // blank, so a non-priced enquiry records no price (blank Column L). Structured,
   // NOT prose — never touches the message textarea.
   const priceParam = params.get('price');
-  if (priceInput && /^\d{1,7}$/.test(priceParam || '')) {
+  if (priceInput && /^\d{1,7}(?:\.\d{1,2})?$/.test(priceParam || '')) {
     priceInput.value = priceParam;
   }
 
@@ -582,6 +586,31 @@ export function initEnquiry() {
     const afterCheckin = prefilledCheckin ? d > prefilledCheckin : d >= today;
     if (!Number.isNaN(d.getTime()) && afterCheckin && !isOffSeason(d)) {
       fpCheckout.setDate(d, false);
+    }
+  }
+
+  // Fixed-dates offer (?fixed=1 from the offer's "Take the offer"): the offer
+  // covers exactly these dates, so once BOTH were accepted above the pickers
+  // are locked and the offer note says which bungalow the offer is for. If
+  // either date was rejected (past, off-season, junk) nothing is locked — the
+  // guest just sees a normal form.
+  const offerBungalowParam = params.get('offerBungalow');
+  const offerBungalow = /^(Any|B[123])$/.test(offerBungalowParam || '') ? offerBungalowParam : '';
+  if (params.get('fixed') === '1' && fpCheckin.selectedDates.length && fpCheckout.selectedDates.length) {
+    for (const fp of [fpCheckin, fpCheckout]) {
+      fp.set('clickOpens', false);
+      fp.input.readOnly = true;
+      fp.input.setAttribute('aria-readonly', 'true');
+      fp.input.classList.add('is-locked');
+    }
+    if (offerBungalowInput) offerBungalowInput.value = offerBungalow || 'Any';
+    if (offerNote) {
+      const nd = offerNote.dataset;
+      const name = offerBungalow && offerBungalow !== 'Any' ? nd[`name${offerBungalow}`] : '';
+      offerNote.textContent = name
+        ? (nd.bungalowTmpl || 'Offer dates are fixed. The offer is for the {name} bungalow.').replace(/\{name\}/g, name)
+        : (nd.anyTmpl || 'Offer dates are fixed. The offer is for any free bungalow.');
+      offerNote.hidden = false;
     }
   }
 
@@ -945,6 +974,9 @@ export function initEnquiry() {
       // or '' when the enquiry didn't come from a /stay/ pill or Offers modal.
       // The Worker sanitises it to digits for Column L; a blank value is fine.
       price: priceInput ? priceInput.value : '',
+      // A fixed-dates offer's bungalow (Any|B1|B2|B3), or ''. Recorded once
+      // the Enquiries tab moves to the 2027 sheet.
+      offerBungalow: offerBungalowInput ? offerBungalowInput.value : '',
       // Emit-locale of the page the user submitted from. The Worker uses
       // this to build a locale-aware redirect back (no-JS form path) AND
       // to write a locale column on the Sheet so the reply-back operator

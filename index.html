@@ -331,17 +331,27 @@
                reads them from dataset. -->
           <div class="offers__grid"
                data-offers
-               data-i18n-attr="data-save-label:home.offers.save;
-                               data-off-label:home.offers.off;
-                               data-nights-label:home.offers.nights;
-                               data-discount-label:home.offers.discount;
-                               data-cta-label:home.offers.cta;
+               data-i18n-attr="data-cta-label:home.offers.cta;
                                data-empty-msg:home.offers.empty;
                                data-error-msg:home.offers.error;
-                               data-nights-deal-label:home.offers.nights_deal;
-                               data-discount-pct-label:home.offers.discount_pct;
-                               data-discount-per-day-label:home.offers.discount_per_day;
-                               data-discount-total-label:home.offers.discount_total"></div>
+                               data-price-label:home.offers.price;
+                               data-from-label:home.offers.from;
+                               data-save-label:home.offers.save;
+                               data-fixed-nights-label:home.offers.fixed_nights;
+                               data-min-nights-label:home.offers.min_nights;
+                               data-any-bungalow-label:home.offers.any_bungalow;
+                               data-bungalow-label:home.offers.bungalow;
+                               data-bungalow-b1-name:home.rooms.card1_title;
+                               data-bungalow-b2-name:home.rooms.card2_title;
+                               data-bungalow-b3-name:home.rooms.card3_title;
+                               data-badge-pct-label:home.offers.badge_pct;
+                               data-badge-per-night-label:home.offers.badge_per_night;
+                               data-badge-stay-label:home.offers.badge_stay;
+                               data-badge-free-label:home.offers.badge_free;
+                               data-deal-pct-label:home.offers.deal_pct;
+                               data-deal-per-night-label:home.offers.deal_per_night;
+                               data-deal-stay-label:home.offers.deal_stay;
+                               data-deal-free-label:home.offers.deal_free"></div>
         </div>
       </section>
 
@@ -349,9 +359,9 @@
            (sections.css). All FIXED copy is localized here via data-i18n /
            data-i18n-attr (build-time i18n; no runtime dict). offer-modal.js
            fills the [data-offer-slot] placeholders with the clicked offer's
-           dynamic values and toggles the optional rows. Info-only: the bottom
-           button deep-links to /enquiries/ with ?offer=<prefilled message>
-           (href overwritten by JS at open time to stay locale-aware). -->
+           dynamic values and toggles the optional rows. The bottom button's
+           href is set by JS at open time (enquiry form for fixed dates,
+           /stay/ for any dates), locale-aware. -->
       <div class="modal" id="offer-modal" hidden role="dialog" aria-modal="true" aria-labelledby="offer-modal-title">
         <div class="modal__backdrop" data-modal-close></div>
         <div class="modal__panel modal__panel--offer" tabindex="-1">
@@ -366,6 +376,8 @@
                and removes [hidden] from the optional rows when the field exists. -->
           <div class="offer-modal__summary">
             <p class="offer-modal__dates" data-offer-slot="dates" hidden></p>
+            <p class="offer-modal__title" data-offer-slot="title" hidden></p>
+            <p class="offer-modal__badge" data-offer-slot="badge" hidden></p>
             <p class="offer-modal__prices">
               <span class="offer-modal__struck" data-offer-slot="struck" hidden></span>
               <span class="offer-modal__hero" data-offer-slot="hero"></span>
@@ -375,20 +387,17 @@
             <p class="offer-modal__msg" data-offer-slot="message" hidden></p>
           </div>
 
-          <!-- Emphasized fixed-dates callout: boilerplate prefix + this offer's
-               date range (offer-modal.js fills the <strong>; hides the whole
-               callout if the offer has no dates). -->
-          <p class="offer-modal__fixed-dates" data-offer-slot="callout" hidden>
-            <span data-i18n-html="home.offers.modal_fixed_dates">This offer is available only within this date range:</span>
-            <strong data-offer-slot="callout-dates"></strong>
-          </p>
-
-          <!-- Templated rules / terms — identical for every offer. -->
+          <!-- Terms: the first two depend on the offer (offer-modal.js fills
+               them from the localized templates baked onto each item); the
+               last two are the same for every offer. -->
           <h4 class="offer-modal__rules-title" data-i18n="home.offers.modal_rules_title">Offer terms</h4>
           <ul class="offer-modal__rules">
-            <li data-i18n="home.offers.modal_rule_1">The offer is valid only for the dates shown above and cannot be moved, split, or extended.</li>
-            <li data-i18n="home.offers.modal_rule_2">The offer is subject to availability and confirmation, and may be withdrawn at any time before you enquire.</li>
-            <li data-i18n="home.offers.modal_rule_3">This offer cannot be combined with any other promotion or discount.</li>
+            <li data-offer-slot="rule-dates"
+                data-i18n-attr="data-fixed-tmpl:home.offers.rule_fixed; data-any-tmpl:home.offers.rule_any"></li>
+            <li data-offer-slot="rule-bungalow" hidden
+                data-i18n-attr="data-tmpl:home.offers.rule_bungalow"></li>
+            <li data-i18n="home.offers.modal_rule_2">Subject to availability and confirmation. The offer may be withdrawn before you send an enquiry.</li>
+            <li data-i18n="home.offers.modal_rule_3">Only one offer applies per stay. Offers can't be combined with other discounts.</li>
           </ul>
 
           <a class="btn btn-primary offer-modal__take" data-offer-take

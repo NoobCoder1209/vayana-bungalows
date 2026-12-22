@@ -1,55 +1,60 @@
 // Offer detail modal — opened from the home-page offer cards' CTA.
 //
-// The card CTA used to link to /stay/; now it opens this modal, which shows
-// the offer's dates, per-night price, and nights, plus a templated
-// rules/terms block that is identical for every offer. (The savings and
-// message slots exist in the template but are DORMANT in the current
-// schema — see setSlot('save'/'message') below.) Only the per-offer
-// dynamic values differ — they're injected into the static #offer-modal
-// template's [data-offer-slot] placeholders (all boilerplate copy is
-// localized at build time via data-i18n markers; there is no runtime dict).
-//
-// The modal is info-only except for the bottom "Take the offer" button, which
-// links to /stay/ scrolled to the offer's month (?offerMonth=YYYY-MM), so the
-// guest sees availability across all bungalows and picks their own dates
-// instead of landing on the enquiry with the whole offer window pre-filled.
+// Shows the offer's dates, prices, deal and terms. The terms are built from
+// the offer's own fields (fixed dates vs any dates, bungalow) — the templates
+// are localized at build time on the [data-offers] container and the modal's
+// rule items (there is no runtime dict). The bottom "Take the offer" link:
+//   - fixed dates → the enquiry form, dates pre-filled and locked, with the
+//     offer price and the offer's bungalow (Any / B1–B3);
+//   - any dates   → /stay/ paged to the offer's month (?offerMonth=YYYY-MM),
+//     scrolled to the offer's bungalow when it names one (?offerBungalow=B2),
+//     so the guest picks their own dates on the live calendars.
 //
 // Reuses the .modal pattern (sections.css) and the focus-trap / Escape /
 // focus-restore conventions from enquiry.js.
 
-import { euro, offerDealLine } from './offers.js';
-import { formatOfferDates, offerPrefillDates } from './util/offer-dates.js';
+import {
+  offerTitle, offerBadge, offerDealLine, offerKindLine,
+  offerPrices, bungalowName, fill,
+} from './offers.js';
+import { formatOfferDates, formatOfferDate } from './util/offer-dates.js';
 import { currentLocale, isDefaultLocale } from './util/current-locale.js';
 
 // Remember what was focused before opening so we can restore it on close.
 let lastFocusBeforeModal = null;
 
-// Build the locale-aware /stay/ link the "Take the offer" button points at,
-// carrying the offer's START month as a scroll hint (?offerMonth=YYYY-MM) so
-// /stay/ pages its calendars to that month. Mirrors booking.js's BASE_URL +
-// localePrefix pattern so it works from any page depth under the GitHub Pages
-// base (/vayana-bungalows/) and in dev (/), and keeps a /bg/ visitor in
-// Bulgarian. No offer message and no date pre-select are carried — the guest
-// chooses freely against the live calendars. Exported for unit testing.
-export function buildStayUrl(offer) {
+const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+const BUNGALOW_NUM = { B1: '1', B2: '2', B3: '3' };
+
+/**
+ * The locale-aware link "Take the offer" points at (see the header comment).
+ * Mirrors booking.js's BASE_URL + localePrefix pattern so it works from any
+ * page depth and keeps a /bg/ visitor in Bulgarian. Exported for unit testing.
+ */
+export function buildOfferUrl(offer) {
   // import.meta.env is a Vite build-time value; guard so `node --test` (which
   // has no import.meta.env) falls back to the dev base '/'.
   const base = (import.meta.env && import.meta.env.BASE_URL) || '/';
   const localePrefix = isDefaultLocale() ? '' : `${currentLocale()}/`;
-  const url = new URL(`${base}${localePrefix}stay/`, window.location.origin);
+  const o = offer || {};
+  const specific = Object.prototype.hasOwnProperty.call(BUNGALOW_NUM, o.bungalow);
 
-  // The scroll hint is the offer's month, taken from its REAL ISO check-in side
-  // only (offerPrefillDates omits freehand/blank sides). A freehand-only or
-  // dateless offer yields no hint → a plain /stay/ link (lands at the top).
-  const pf = offerPrefillDates(offer);
-  // offerPrefillDates already guarantees `checkin` is a strict, real ISO date
-  // (or absent), so this regex is defense-in-depth — it makes buildStayUrl
-  // self-guarding if the util's contract ever loosens, and documents that only
-  // a YYYY-MM-DD checkin yields a YYYY-MM hint.
-  if (pf.checkin && /^\d{4}-\d{2}-\d{2}$/.test(pf.checkin)) {
-    url.searchParams.set('offerMonth', pf.checkin.slice(0, 7)); // YYYY-MM
+  if (o.fixedDates && ISO_RE.test(o.startDate || '') && ISO_RE.test(o.endDate || '')) {
+    const url = new URL(`${base}${localePrefix}enquiries/`, window.location.origin);
+    url.searchParams.set('checkin', o.startDate);
+    url.searchParams.set('checkout', o.endDate);
+    url.searchParams.set('fixed', '1');
+    url.searchParams.set('offerBungalow', specific ? o.bungalow : 'Any');
+    if (specific) url.searchParams.set('bungalow', BUNGALOW_NUM[o.bungalow]);
+    if (typeof o.offerPrice === 'number' && Number.isFinite(o.offerPrice) && o.offerPrice >= 0) {
+      url.searchParams.set('price', String(o.offerPrice));
+    }
+    return url.toString();
   }
 
+  const url = new URL(`${base}${localePrefix}stay/`, window.location.origin);
+  if (ISO_RE.test(o.startDate || '')) url.searchParams.set('offerMonth', o.startDate.slice(0, 7));
+  if (specific) url.searchParams.set('offerBungalow', o.bungalow);
   return url.toString();
 }
 
@@ -88,9 +93,9 @@ function closeModal(modal) {
 
 /**
  * Populate and open the offer detail modal for one offer object.
- * offer: the PUBLIC shape — { label, startDate, endDate, startRaw, endRaw,
- *          price, minimumToBook, type, (Type 2: paidNights, freeNights |
- *          Type 1: one of discountPct/discountPerDay/discountTotal) }.
+ * offer: the public /offers shape — { titleBg, titleEn, bungalow, startDate,
+ *          endDate, fixedDates, minNights, nights, deal, amount, listPrice,
+ *          offerPrice, saving }.
  * triggerEl: the card CTA button that opened it (for focus restore).
  */
 export function openOfferModal(offer, triggerEl) {
@@ -98,42 +103,49 @@ export function openOfferModal(offer, triggerEl) {
   if (!modal || !offer) return;
   lastFocusBeforeModal = triggerEl || document.activeElement;
 
-  // Dynamic summary — mirror buildCard's field usage (offers.js). The localized
-  // nights-deal template lives on the [data-offers] grid container (the i18n
-  // plugin bakes it there under `nightsDealLabel`), NOT on #offer-modal — so
-  // resolve it from that container, exactly as the card does. Falls back to the
-  // English template when absent.
-  const offersDs = document.querySelector('[data-offers]')?.dataset || {};
-  const formattedDates = formatOfferDates(offer, currentLocale());
-  setSlot(modal, 'dates', formattedDates);
-  setSlot(modal, 'struck', ''); // DORMANT: always hidden (no priceBefore)
-  setSlot(modal, 'hero', euro(offer.price));
-  setSlot(modal, 'save', ''); // DORMANT: always hidden (no savings data)
-  // Deal line — Type 2 nights-free or Type 1 discount framing. Shared helper
-  // with the card (offers.js offerDealLine) so the two never drift.
-  setSlot(modal, 'nights', offerDealLine(offer, offersDs));
-  setSlot(modal, 'message', ''); // DORMANT: no message field in the new shape
+  // Card templates live on the [data-offers] container; the modal's own rule
+  // templates on its rule items. Both fall back to English.
+  const ds = document.querySelector('[data-offers]')?.dataset || {};
+  const locale = currentLocale();
+  const prices = offerPrices(offer, ds, locale);
 
-  // Fixed-dates callout: show only when the offer has displayable dates. The
-  // boilerplate prefix (<span>) is already localized; we set the <strong>.
-  const callout = modal.querySelector('[data-offer-slot="callout"]');
-  if (callout) {
-    if (formattedDates) {
-      const strong = modal.querySelector('[data-offer-slot="callout-dates"]');
-      if (strong) strong.textContent = formattedDates;
-      callout.removeAttribute('hidden');
+  setSlot(modal, 'dates', formatOfferDates(offer, locale));
+  setSlot(modal, 'title', offerTitle(offer, locale));
+  setSlot(modal, 'badge', offerBadge(offer, ds, locale));
+  setSlot(modal, 'struck', prices.struck);
+  setSlot(modal, 'hero', prices.hero);
+  setSlot(modal, 'save', prices.save);
+  setSlot(modal, 'nights', offerDealLine(offer, ds, locale));
+  setSlot(modal, 'message', offerKindLine(offer, ds));
+
+  // Terms that depend on the offer: its dates rule, and the bungalow rule.
+  const vars = {
+    from: formatOfferDate(offer.startDate, locale),
+    to: formatOfferDate(offer.endDate, locale),
+    nights: offer.nights,
+    min: offer.minNights,
+  };
+  const datesRule = modal.querySelector('[data-offer-slot="rule-dates"]');
+  if (datesRule) {
+    const tmpl = offer.fixedDates
+      ? (datesRule.dataset.fixedTmpl || "Only for {from} – {to} ({nights} nights). These dates can't be changed.")
+      : (datesRule.dataset.anyTmpl || 'Stay any time between {from} and {to}, minimum {min} nights in that period. Nights outside it are charged at the regular price.');
+    datesRule.textContent = fill(tmpl, vars);
+  }
+  const bungalowRule = modal.querySelector('[data-offer-slot="rule-bungalow"]');
+  if (bungalowRule) {
+    if (offer.bungalow && offer.bungalow !== 'Any') {
+      bungalowRule.textContent = fill(bungalowRule.dataset.tmpl || 'Valid for the {name} bungalow only.',
+        { name: bungalowName(offer.bungalow, ds) });
+      bungalowRule.removeAttribute('hidden');
     } else {
-      callout.hidden = true;
+      bungalowRule.textContent = '';
+      bungalowRule.hidden = true;
     }
   }
 
-  // "Take the offer" → locale-aware /stay/?offerMonth=YYYY-MM. Sends the guest
-  // to the calendars (scrolled to the offer's month) to pick their own dates,
-  // rather than to the enquiry with the whole window pre-filled.
   const take = modal.querySelector('[data-offer-take]');
-  if (take) {
-    take.setAttribute('href', buildStayUrl(offer));
-  }
+  if (take) take.setAttribute('href', buildOfferUrl(offer));
 
   openModal(modal);
 }

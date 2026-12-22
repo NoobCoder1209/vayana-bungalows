@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderOffers, euro } from '../offers.js';
+import { renderOffers, formatAmount, offerBadge, offerDealLine, offerPrices } from '../offers.js';
 
 // Dependency-free DOM fake. offers.js uses only createElement, append,
 // textContent, className, dataset, and (guarded) prepend/replaceChildren.
@@ -34,246 +34,115 @@ globalThis.document = {
   documentElement: { getAttribute: (k) => (k === 'lang' ? htmlLang : null) },
 };
 
-const container = () => {
+// The card's localized templates are baked onto the container as data-*; an
+// empty dataset exercises the English fallbacks.
+const container = (ds = {}) => {
   const c = makeEl();
-  c.dataset = {
-    ctaLabel: 'Take the offer',
-    emptyMsg: 'No current offers.', errorMsg: 'Unavailable.',
-    // EN deal templates (build bakes the localized values; keys must match
-    // what offerDealLine reads).
-    nightsDealLabel: 'stay minimum {min} nights get {free} free',
-    discountPctLabel: '{pct}% off',
-    discountPerDayLabel: '€{amount}/night off',
-    discountTotalLabel: '€{amount} off',
-  };
+  c.dataset = { ctaLabel: 'View details', emptyMsg: 'No current offers.', errorMsg: 'Unavailable.', ...ds };
   return c;
 };
 
-// Public offer shape (Task 3 /offers projection): generic `price`, `type`, no
-// rate/tier. Default fixture is a Type-2 pay-X-get-Y-free offer.
-const full = () => ({
-  label: 'Offer 1', startDate: '2026-07-01', endDate: '2026-07-15',
-  startRaw: '2026-07-01', endRaw: '2026-07-15', price: 100,
-  minimumToBook: 7, paidNights: 5, freeNights: 2, type: 'Type 2',
+// Public /offers shape.
+const anyDates = (over = {}) => ({
+  titleBg: 'Края на май', titleEn: 'Late May', bungalow: 'Any', startDate: '2027-05-18', endDate: '2027-06-19',
+  fixedDates: false, minNights: 7, nights: 7, deal: 'Free nights', amount: 2,
+  listPrice: 525, offerPrice: 375, saving: 150, ...over,
 });
-// A Type-1 percentage-discount offer.
-const type1Pct = () => ({
-  label: 'Offer T1', startDate: '2026-07-01', endDate: '2026-07-31',
-  startRaw: '2026-07-01', endRaw: '2026-07-31', price: 100,
-  minimumToBook: 5, type: 'Type 1', discountPct: 20,
+const fixed = (over = {}) => ({
+  titleBg: 'Юли −30%', titleEn: 'July 30% off', bungalow: 'B2', startDate: '2027-07-01', endDate: '2027-07-06',
+  fixedDates: true, minNights: null, nights: 5, deal: '% off', amount: 30,
+  listPrice: 675, offerPrice: 472.5, saving: 202.5, ...over,
 });
 const txt = (card, cls) => {
   const n = card.querySelectorAll(cls);
   return n.length ? n[0].textContent : null;
 };
+const render = (offers, ds) => {
+  const c = container(ds);
+  renderOffers(c, offers);
+  return c;
+};
 
-test('full offer → new-schema rows present; no dormant banner/struck/save', () => {
+test('any-dates card: dates, title, badge, "from" prices, saving, deal, min nights; no bungalow line', () => {
   htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [full()]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  // Eyebrow = formatted ISO range (EN en-dash).
-  assert.equal(txt(card, '.offer-card__eyebrow'), '1 Jul 2026 – 15 Jul 2026');
-  // Hero = per-night rate.
-  assert.equal(txt(card, '.offer-card__hero'), '€100');
-  // Nights-deal line interpolated from the dataset template.
-  assert.equal(txt(card, '.offer-card__nights'), 'stay minimum 7 nights get 2 free');
-  // Divider present because the nights line renders.
-  assert.equal(card.querySelectorAll('.offer-card__divider').length, 1);
-  // Dormant elements are NOT rendered (no data source in the new shape).
-  assert.equal(card.querySelectorAll('.offer-card__banner').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__struck').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__save').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__msg').length, 0);
-  // Gold CTA present, correct label; a <button> that opens the modal
-  // (no href) carrying its card index.
-  const cta = card.querySelectorAll('.offer-card__cta')[0];
-  assert.equal(cta.textContent, 'Take the offer');
-  assert.equal(cta.type, 'button');
-  assert.equal(cta.getAttribute('href'), null);
-  assert.equal(cta.getAttribute('data-offer-index'), '0');
+  const card = render([anyDates()]).children[0];
+  assert.equal(txt(card, '.offer-card__eyebrow'), '18 May 2027 – 19 Jun 2027');
+  assert.equal(txt(card, '.offer-card__title'), 'Late May');
+  assert.equal(txt(card, '.offer-card__badge'), '5+2');
+  assert.equal(txt(card, '.offer-card__from'), 'from');
+  assert.equal(txt(card, '.offer-card__struck'), '€525');
+  assert.equal(txt(card, '.offer-card__hero'), '€375');
+  assert.equal(txt(card, '.offer-card__save'), 'You save €150');
+  assert.equal(txt(card, '.offer-card__nights'), 'Stay 7 nights, pay for 5');
+  assert.equal(txt(card, '.offer-card__meta'), 'min. 7 nights');
+  assert.equal(txt(card, '.offer-card__bungalow'), null);
+  assert.equal(txt(card, '.offer-card__cta'), 'View details');
 });
 
-test('nights line falls back to the English template when the attr is absent', () => {
+test('fixed-dates bungalow card: no "from", cents, nights line, bungalow name', () => {
   htmlLang = 'en';
-  const c = container();
-  delete c.dataset.nightsDealLabel;
-  renderOffers(c, [full()]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__nights'), 'stay minimum 7 nights get 2 free');
+  const card = render([fixed()]).children[0];
+  assert.equal(txt(card, '.offer-card__hero'), '€472.50');
+  assert.equal(txt(card, '.offer-card__struck'), '€675');
+  assert.equal(txt(card, '.offer-card__from'), null, 'fixed dates: no "from"');
+  assert.equal(txt(card, '.offer-card__meta'), '5 nights, these dates only');
+  assert.equal(txt(card, '.offer-card__bungalow'), 'Lemon bungalow');
 });
 
-test('nights line interpolates ALL occurrences of a repeated token (global replace)', () => {
-  htmlLang = 'en';
-  const c = container();
-  // A template that repeats {min}/{free} must have every occurrence replaced —
-  // no literal {min}/{free} may leak through.
-  c.dataset.nightsDealLabel = '{min} {min} / {free} {free}';
-  renderOffers(c, [full()]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__nights'), '7 7 / 2 2');
-});
-
-test('CTA is present on every rendered card with localized label', () => {
-  htmlLang = 'en';
-  const c = container();
-  c.dataset.ctaLabel = 'Вземете офертата';
-  renderOffers(c, [{ ...full(), minimumToBook: 0, freeNights: 0 }]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  const cta = card.querySelectorAll('.offer-card__cta')[0];
-  assert.equal(cta.textContent, 'Вземете офертата');
-  assert.equal(cta.type, 'button');
-  assert.equal(cta.getAttribute('href'), null);
-  assert.equal(cta.getAttribute('data-offer-index'), '0');
-  // The zeroed deal fields (minimumToBook:0, freeNights:0) must suppress the
-  // nights line — assert it so this override is load-bearing, not decorative.
-  assert.equal(txt(card, '.offer-card__nights'), null);
-});
-
-test('hero-only offer (no nights deal) → hero present, no nights line, no divider', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{
-    label: 'Bare', startDate: null, endDate: null, startRaw: null, endRaw: null,
-    price: 120, minimumToBook: 0, paidNights: 0, freeNights: 0, type: 'Type 2',
-  }]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__hero'), '€120');
-  assert.equal(card.querySelectorAll('.offer-card__eyebrow').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__nights').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__divider').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__banner').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__struck').length, 0);
-  assert.equal(card.querySelectorAll('.offer-card__save').length, 0);
-});
-
-test('nights line only when both minimumToBook >= 1 and freeNights >= 1', () => {
-  htmlLang = 'en';
-  const c = container();
-  // free present but min 0 → no line
-  renderOffers(c, [{ ...full(), minimumToBook: 0, freeNights: 2 }]);
-  let card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(card.querySelectorAll('.offer-card__nights').length, 0);
-  // min present but free 0 → no line
-  const c2 = container();
-  renderOffers(c2, [{ ...full(), minimumToBook: 7, freeNights: 0 }]);
-  card = c2.querySelectorAll('.offer-card')[0];
-  assert.equal(card.querySelectorAll('.offer-card__nights').length, 0);
-});
-
-test('Type 1 % offer → discount framing line, no nights line', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [type1Pct()]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__hero'), '€100');
-  assert.equal(txt(card, '.offer-card__nights'), '20% off');
-});
-
-test('Type 1 per-day and total offers → their discount framing', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{ ...type1Pct(), discountPct: undefined, discountPerDay: 10 }]);
-  assert.equal(txt(c.querySelectorAll('.offer-card')[0], '.offer-card__nights'), '€10/night off');
-  const c2 = container();
-  renderOffers(c2, [{ ...type1Pct(), discountPct: undefined, discountTotal: 50 }]);
-  assert.equal(txt(c2.querySelectorAll('.offer-card')[0], '.offer-card__nights'), '€50 off');
-});
-
-test('Type 1 discount framing: precedence pct > perDay > total when multiple present', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{ ...type1Pct(), discountPct: 20, discountPerDay: 10, discountTotal: 50 }]);
-  assert.equal(txt(c.querySelectorAll('.offer-card')[0], '.offer-card__nights'), '20% off');
-});
-
-test('Type 1 discount framing: 0 / negative / NaN discount → no line (guarded)', () => {
-  htmlLang = 'en';
-  for (const bad of [0, -5, NaN]) {
-    const c = container();
-    renderOffers(c, [{ ...type1Pct(), discountPct: bad }]);
-    assert.equal(txt(c.querySelectorAll('.offer-card')[0], '.offer-card__nights'), null,
-      `discountPct ${bad} must not render a deal line`);
-  }
-});
-
-test('all Worker-returned offers are rendered (no dead-field drop-filter)', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [full(), { ...full(), label: 'Offer 2', price: 90 }]);
-  assert.equal(c.querySelectorAll('.offer-card').length, 2);
-  assert.equal(c.dataset.count, '2');
-});
-
-test('zero offers → single message card, count 0', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, []);
-  assert.equal(c.dataset.count, '0');
-  assert.equal(c.querySelectorAll('.offers__msg').length, 1);
-  assert.equal(c.querySelectorAll('.offers__msg')[0].textContent, 'No current offers.');
-});
-
-test('null offers → empty state, count 0', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, null);
-  assert.equal(c.dataset.count, '0');
-  assert.equal(c.querySelectorAll('.offers__msg').length, 1);
-});
-
-test('€ guard: numeric rate renders as €<n> with no double symbol', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{ ...full(), price: 100 }]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__hero'), '€100');
-});
-
-test('euro() returns "" for a non-price value (no €undefined / €NaN)', () => {
-  assert.equal(euro(100), '€100');
-  assert.equal(euro('€100'), '€100');
-  assert.equal(euro(undefined), '');
-  assert.equal(euro(null), '');
-  assert.equal(euro(''), '');
-  assert.equal(euro(NaN), '');
-  assert.equal(euro('NaN'), '');
-  assert.equal(euro('abc'), ''); // no digit → not a price
-});
-
-test('€ guard: a malformed offer (missing rate) renders NO hero, not "€NaN"', () => {
-  htmlLang = 'en';
-  const c = container();
-  // Stale/old-shape offer that slipped through with no numeric rate.
-  const { price, ...noRate } = full();
-  renderOffers(c, [noRate]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__hero'), null); // hero element absent
-});
-
-test('ISO-range dates render as a pretty EN eyebrow', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{ ...full(), startDate: '2027-06-15', endDate: '2027-06-20', startRaw: '2027-06-15', endRaw: '2027-06-20' }]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__eyebrow'), '15 Jun 2027 – 20 Jun 2027');
-});
-
-test('freehand dates render verbatim on the eyebrow (fail-safe)', () => {
-  htmlLang = 'en';
-  const c = container();
-  renderOffers(c, [{ ...full(), startDate: null, endDate: null, startRaw: 'The whole July', endRaw: null }]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  assert.equal(txt(card, '.offer-card__eyebrow'), 'The whole July');
-});
-
-test('BG variant → eyebrow uses a plain hyphen and no "г." era suffix', () => {
+test('BG card: Bulgarian title and baked templates; decimal comma', () => {
   htmlLang = 'bg';
-  const c = container();
-  renderOffers(c, [full()]);
-  const card = c.querySelectorAll('.offer-card')[0];
-  const eyebrow = txt(card, '.offer-card__eyebrow');
-  assert.ok(!eyebrow.includes('г.'), 'BG eyebrow must not carry the "г." era suffix');
-  assert.ok(!eyebrow.includes('–'), 'BG eyebrow uses a plain hyphen, not an en-dash');
-  assert.ok(eyebrow.includes(' - '), 'BG eyebrow joins with a plain hyphen');
+  const ds = {
+    priceLabel: '{amount} €', fromLabel: 'от', saveLabel: 'Спестявате {amount}',
+    fixedNightsLabel: '{nights} нощувки, само тези дати', bungalowLabel: 'Бунгало {name}',
+    dealPctLabel: '{amount}% отстъпка на нощувка', bungalowB2Name: 'Lemon',
+  };
+  const card = render([fixed()], ds).children[0];
+  assert.equal(txt(card, '.offer-card__title'), 'Юли −30%');
+  assert.equal(txt(card, '.offer-card__hero'), '472,50 €');
+  assert.equal(txt(card, '.offer-card__save'), 'Спестявате 202,50 €');
+  assert.equal(txt(card, '.offer-card__nights'), '30% отстъпка на нощувка');
+  assert.equal(txt(card, '.offer-card__meta'), '5 нощувки, само тези дати');
+  assert.equal(txt(card, '.offer-card__bungalow'), 'Бунгало Lemon');
+  htmlLang = 'en';
+});
+
+test('badges and deal lines for every deal type (md section 5 wording)', () => {
+  const o = (deal, amount, extra = {}) => anyDates({ deal, amount, ...extra });
+  assert.equal(offerBadge(o('% off', 20), {}, 'en'), '−20%');
+  assert.equal(offerDealLine(o('% off', 20), {}, 'en'), '20% off every night');
+  assert.equal(offerBadge(o('€ off per night', 15), {}, 'en'), '−€15 / night');
+  assert.equal(offerDealLine(o('€ off per night', 15), {}, 'en'), '€15 off every night');
+  assert.equal(offerBadge(o('€ off the stay', 50), {}, 'en'), '−€50');
+  assert.equal(offerDealLine(o('€ off the stay', 50), {}, 'en'), '€50 off your stay');
+  // Free nights: fixed offers use the period's nights.
+  assert.equal(offerBadge(fixed({ deal: 'Free nights', amount: 1 }), {}, 'en'), '4+1');
+  assert.equal(offerDealLine(fixed({ deal: 'Free nights', amount: 1 }), {}, 'en'), 'Stay 5 nights, pay for 4');
+  assert.equal(offerBadge(o('Gift', 1), {}, 'en'), '', 'unknown deal → no badge');
+});
+
+test('no saving → no struck price and no saving pill', () => {
+  const p = offerPrices(anyDates({ saving: 0, offerPrice: 525 }), {}, 'en');
+  assert.deepEqual(p, { struck: '', hero: 'from €525', save: '' });
+});
+
+test('formatAmount: whole euros plain, cents with two decimals, BG comma, junk → ""', () => {
+  assert.equal(formatAmount(375, 'en'), '375');
+  assert.equal(formatAmount(472.5, 'en'), '472.50');
+  assert.equal(formatAmount(472.5, 'bg'), '472,50');
+  for (const bad of [NaN, undefined, null, '375', -1]) assert.equal(formatAmount(bad, 'en'), '', String(bad));
+});
+
+test('all Worker-returned offers are rendered, in order; count set', () => {
+  const c = render([anyDates(), fixed()]);
+  assert.equal(c.dataset.count, '2');
+  assert.deepEqual(c.children.map((card) => txt(card, '.offer-card__title')), ['Late May', 'July 30% off']);
+});
+
+test('zero / null offers → single message card, count 0', () => {
+  for (const offers of [[], null]) {
+    const c = render(offers);
+    assert.equal(c.dataset.count, '0');
+    assert.equal(c.children.length, 1);
+    assert.equal(c.children[0].textContent, 'No current offers.');
+  }
 });

@@ -7,7 +7,7 @@
 # Secrets (NOT in this file — set once via `wrangler secret put <NAME>`):
 #   - TURNSTILE_SECRET    server-side captcha secret
 #   - GSHEETS_SA_JSON     write service-account JSON blob (single line)
-#   - GSHEETS_SHEET_ID    Google spreadsheet ID
+#   - GSHEETS_SHEET_ID    spreadsheet the enquiries are written to (Enquires tab)
 #   - GSHEETS_ENQUIRES_TAB tab name where enquiries are appended (e.g. "Enquires")
 #   - IP_HASH_SALT        32-byte hex string, salts SHA-256 of source IP
 #
@@ -32,19 +32,15 @@ ALLOWED_ORIGINS = "https://vayanadimare.com,https://www.vayanadimare.com,https:/
 # (It was "/vayana-bungalows" on the old GitHub Pages sub-path.)
 SITE_BASE = ""
 
-# Tab name within GSHEETS_SHEET_ID holding the offers table (range A3:N8).
-# Same spreadsheet file as the Enquires tab — the service account already
-# has read access, so no new secret/permission is needed.
-# A plain [vars] value (not a secret): a tab name is not sensitive. The
-# GSHEETS_ENQUIRES_TAB above stays a secret only for historical consistency.
-GSHEETS_OFFERS_TAB = "Offers"
-
-# Seasonal per-night rates (used by /price, and by /offers for "From €X / night")
-# come from the 2027 spreadsheet's "Prices & Targets" tab, range B3:D40:
-# B Start · C End (inclusive, last night at that rate) · D €/night. Column A is
-# a label; rows 1–2 (season summary + header) are not read. The Worker's
-# service account (vayana-enquiries-writer@…) needs Viewer on this spreadsheet.
-# Plain [vars]: a spreadsheet ID is not a secret (it is useless without access).
-# Offers still come from GSHEETS_SHEET_ID above until they move too.
-PRICES_SHEET_ID = "1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU"
+# /offers and /price read the 2027 spreadsheet ("Vayana | Calendar 2027"):
+#   - PRICES_TAB, range B3:D52 — seasonal per-night rates: B Start · C End
+#     (inclusive, last night at that rate) · D €/night;
+#   - OFFERS_TAB, range A2:N52 — the website offers (row 2 = headers, found by
+#     name; L Note and M Kind are never used).
+# GSHEETS_SHEET_ID (a secret, above) is now used ONLY for writing enquiries.
+# The Worker's service account (vayana-enquiries-writer@…) needs Viewer on the
+# 2027 file. Plain [vars]: a spreadsheet ID is not a secret (useless without
+# access), nor are tab names.
+DATA_SHEET_ID = "1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU"
 PRICES_TAB = "Prices & Targets"
+OFFERS_TAB = "Website offers"
