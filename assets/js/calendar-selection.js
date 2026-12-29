@@ -380,6 +380,7 @@ export function parseOfferMonth(str) {
  * @param {string} checkOutIso  YYYY-MM-DD (must be after check-in)
  * @param {Date}   today        local-midnight "today" for the past-night guard
  * @param {string[]} keyOrder   preference order (default KEY_ORDER: B1→B2→B3)
+ * @param {number|function(string):number} minNights  minimum nights, or per key
  * @returns {string|null} the first hosting bungalow key, or null if none
  */
 export function firstAvailableBungalow(
@@ -390,8 +391,12 @@ export function firstAvailableBungalow(
   keyOrder = KEY_ORDER,
   minNights = MIN_NIGHTS,
 ) {
-  if (nightsBetween(checkInIso, checkOutIso) < minNights) return null;
+  // minNights: a number, or key → number (an offer for one bungalow can lower
+  // that bungalow's minimum only — see minNightsForRange).
+  const minFor = typeof minNights === 'function' ? minNights : () => minNights;
+  const nights = nightsBetween(checkInIso, checkOutIso);
   for (const key of keyOrder) {
+    if (nights < minFor(key)) continue;
     const unavailable = unavailableByKey.get(key) || new Set();
     if (isRangeContiguous(checkInIso, checkOutIso, unavailable, today)) {
       return key;
@@ -947,9 +952,10 @@ export function initCalendarSelection() {
     const checkInIso = toIso(ci);
     const checkOutIso = toIso(co);
 
-    const bootstrapMin = minNightsForRange(checkInIso, checkOutIso, offers);
+    // Each bungalow's own minimum: a bungalow-only offer lowers just that one.
+    const minForKey = (k) => minNightsForRange(checkInIso, checkOutIso, offers, k);
     const key = firstAvailableBungalow(
-      unavailableByKey, checkInIso, checkOutIso, today, KEY_ORDER, bootstrapMin,
+      unavailableByKey, checkInIso, checkOutIso, today, KEY_ORDER, minForKey,
     );
     if (!key) return; // none free, or below the required minimum → top of page
 

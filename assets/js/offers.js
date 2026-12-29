@@ -1,4 +1,4 @@
-// Home-page offers section — fetches GET /offers and renders 1–6 cards.
+// Home-page offers section — fetches GET /offers and renders the offer cards.
 //
 // Data comes from the Worker (SITE_CONFIG.endpoints.offers), NOT a static
 // file, so this can't reuse bookings-data.js. Localized copy (field labels,
@@ -46,16 +46,24 @@ export function bungalowName(key, ds) {
   return ds[`bungalow${key}Name`] || BUNGALOW_FALLBACK[key] || '';
 }
 
-// "Lemon bungalow" for a bungalow offer, "Any bungalow" otherwise.
+// "night" / "nights" (BG "нощувка" / "нощувки") for a count.
+export function nightsWord(n, ds) {
+  return n === 1 ? (ds.nightOneLabel || 'night') : (ds.nightManyLabel || 'nights');
+}
+
+// "Lemon bungalow" for an offer that names one bungalow ('' for Any).
 export function offerBungalowLine(offer, ds) {
-  if (!offer.bungalow || offer.bungalow === 'Any') return ds.anyBungalowLabel || 'Any bungalow';
+  if (!offer.bungalow || offer.bungalow === 'Any') return '';
   return fill(ds.bungalowLabel || '{name} bungalow', { name: bungalowName(offer.bungalow, ds) });
 }
 
 // "4 nights, these dates only" (fixed) / "min. 7 nights" (any dates).
 export function offerKindLine(offer, ds) {
-  if (offer.fixedDates) return fill(ds.fixedNightsLabel || '{nights} nights, these dates only', { nights: offer.nights });
-  return fill(ds.minNightsLabel || 'min. {min} nights', { min: offer.minNights });
+  if (offer.fixedDates) {
+    return fill(ds.fixedNightsLabel || '{nights} {nights_word}, these dates only',
+      { nights: offer.nights, nights_word: nightsWord(offer.nights, ds) });
+  }
+  return fill(ds.minNightsLabel || 'min. {min} {min_word}', { min: offer.minNights, min_word: nightsWord(offer.minNights, ds) });
 }
 
 // Deal wording (the md's table). Free nights: stay N, pay for N − amount, where
@@ -129,7 +137,7 @@ function buildCard(container, offer, index) {
     add('offer-card__nights', dealText);
   }
   add('offer-card__meta', offerKindLine(offer, ds));
-  if (offer.bungalow && offer.bungalow !== 'Any') add('offer-card__bungalow', offerBungalowLine(offer, ds));
+  add('offer-card__bungalow', offerBungalowLine(offer, ds));
 
   // Gold pill CTA → opens the offer detail modal (offer-modal.js). A <button>
   // (not <a>) because it triggers in-page UI, not navigation.

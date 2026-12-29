@@ -90,7 +90,7 @@ const INPUTS = {
 // Tokens filled in the BROWSER, not at build time: each resolves to itself so
 // the i18n plugin's build-time interpolation leaves it intact.
 const RUNTIME_TOKENS = Object.fromEntries(
-  ['amount', 'nights', 'paid', 'free', 'min', 'name', 'from', 'to', 'price'].map((t) => [t, `{${t}}`]),
+  ['amount', 'nights', 'nights_word', 'paid', 'free', 'min', 'min_word', 'name', 'from', 'to', 'price'].map((t) => [t, `{${t}}`]),
 );
 
 const i18nContext = {
@@ -112,17 +112,16 @@ const i18nContext = {
     license: 'Ц2-0ТИ-В2Т-С0',
     address_street: 'Arapya',
     address_country: 'Bulgaria',
-    // Runtime-interpolated tokens: the offers nights-deal template
-    // (home.offers.nights_deal) carries {min}/{free}, which offers.js /
-    // offer-modal.js fill from offer.minimumToBook / offer.freeNights at
-    // runtime. The i18n plugin interpolates EVERY {token} at build time and
-    // hard-fails on an unknown one, so we resolve these to the literal token
-    // string — the plugin substitutes `{min}` → `{min}` (global replace does
-    // not re-scan inserted text), leaving the runtime token intact in the
-    // baked data-nights-deal-label attribute. Keep in both locales.
+    // Runtime-interpolated tokens (RUNTIME_TOKENS above): the offer and
+    // enquiry templates carry placeholders the browser fills. The i18n plugin
+    // interpolates EVERY {token} at build time and hard-fails on an unknown
+    // one, so these resolve to the literal token string — the plugin
+    // substitutes `{min}` → `{min}` (global replace does not re-scan inserted
+    // text), leaving the runtime token intact in the baked data-* attribute.
     // The offer card / modal / enquiry-note templates (home.offers.*,
     // enquiries.form.offer_*) use {amount} {nights} {paid} {free} {min}
-    // {name} {from} {to}, filled by offers.js / offer-modal.js / enquiry.js.
+    // {name} {from} {to} {nights_word} {min_word}, filled by offers.js /
+    // offer-modal.js / enquiry.js.
     // price is the home room-card "From €{price} / night" template
     // (home.rooms.price_from_tmpl), filled by offers.js from the Worker's
     // fromPrice (min seasonal rate) at runtime — same self-referential no-op.

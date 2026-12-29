@@ -158,10 +158,13 @@ function cellNumber(raw) {
  *      every night of the example stay priced in Prices & Targets;
  *   3. a safety net for Status going stale (TODAY() only recalculates when the
  *      file does): today in Bulgaria must be on or before the last show day —
- *      Show until (G) if filled, else Stay from (fixed) or Stay to − 1 (any).
- * The example stay — whole window (fixed) or Min nights from Stay from (any) —
- * gives the card's listPrice / offerPrice / saving, priced by the same engine
- * as /price so the card and the calendar always agree.
+ *      Show until (G) if filled, else Stay from (fixed) or the last day a
+ *      minimum stay can start (any dates: Stay to − Min nights). An any-dates
+ *      offer is hidden once a minimum stay no longer fits, whatever G says.
+ * The example stay — whole window (fixed), or Min nights from Stay from or
+ * from today once started (any; `fromDate`) — gives the card's listPrice /
+ * offerPrice / saving, priced by the same engine as /price so the card and the
+ * calendar always agree.
  * @param {Array<Array>} rows  values from A2:N52 (rows[0] = header row)
  * @param {Array} bands        parsed Prices & Targets bands
  * @param {string} todayISO    today in Bulgaria
@@ -216,16 +219,23 @@ export function parseWebsiteOffers(rows, bands, todayISO) {
     const nights = fixedDates ? window : minNights;
     if (deal === 'Free nights' && (!Number.isInteger(amount) || amount >= nights)) continue;
 
-    const lastShowDay = showUntil ?? (fixedDates ? startDate : addDays(endDate, -1));
-    if (todayISO > lastShowDay) continue;
+    // Last show day: Show until if filled, else Stay from (fixed dates) or the
+    // last day a minimum stay can still start (any dates; = Stay to − 1 when
+    // Min nights is 1). An any-dates offer is also never shown once a minimum
+    // stay no longer fits, whatever Show until says.
+    const lastStart = fixedDates ? startDate : addDays(endDate, -minNights);
+    const lastShowDay = showUntil ?? lastStart;
+    if (todayISO > lastShowDay || (!fixedDates && todayISO > lastStart)) continue;
 
+    // The card's example stay: the whole window (fixed), or Min nights from
+    // Stay from — or from today once the offer has started (any dates).
+    const fromDate = !fixedDates && todayISO > startDate ? todayISO : startDate;
+    const exampleOut = addDays(fromDate, nights);
     const offer = { titleBg, titleEn, bungalow, startDate, endDate, fixedDates, minNights, nights, deal, amount };
-    const exampleOut = addDays(startDate, nights);
-    if (fixedDates && !standardPrice(startDate, endDate, bands)) continue; // every fixed night priced
-    const list = standardPrice(startDate, exampleOut, bands);
-    const priced = priceWithOffer(offer, startDate, exampleOut, bands);
+    const list = standardPrice(fromDate, exampleOut, bands); // every example night priced
+    const priced = priceWithOffer(offer, fromDate, exampleOut, bands);
     if (!list || !priced) continue;
-    out.push({ ...offer, listPrice: list.total, offerPrice: priced.total, saving: round2(list.total - priced.total) });
+    out.push({ ...offer, fromDate, listPrice: list.total, offerPrice: priced.total, saving: round2(list.total - priced.total) });
   }
   return out;
 }

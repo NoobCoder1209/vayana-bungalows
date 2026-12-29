@@ -43,7 +43,7 @@ test('a fixed-dates row maps to the public shape, with prices worked out by the 
   assert.deepEqual(parse(easter()), [{
     titleBg: 'Великден на морето', titleEn: 'Easter by the sea', bungalow: 'Any',
     startDate: '2027-04-30', endDate: '2027-05-04', fixedDates: true, minNights: null, nights: 4,
-    deal: '€ off per night', amount: 20, listPrice: 300, offerPrice: 220, saving: 80,
+    deal: '€ off per night', amount: 20, fromDate: '2027-04-30', listPrice: 300, offerPrice: 220, saving: 80,
   }]);
 });
 
@@ -90,11 +90,13 @@ test('Show until is a safety net checked by the Worker itself (Bulgarian date), 
   assert.equal(parseWebsiteOffers([HEADER, g], P27, '2027-02-02').length, 0, 'gone the day after');
 });
 
-test('no Show until: fixed dates last shown on Stay from; any dates on the last night (Stay to − 1)', () => {
+test('no Show until: fixed dates last shown on Stay from; any dates while a minimum stay still fits', () => {
   assert.equal(parseWebsiteOffers([HEADER, easter()], P27, '2027-04-30').length, 1);
   assert.equal(parseWebsiteOffers([HEADER, easter()], P27, '2027-05-01').length, 0);
-  assert.equal(parseWebsiteOffers([HEADER, lateMay()], P27, '2027-06-18').length, 1);
-  assert.equal(parseWebsiteOffers([HEADER, lateMay()], P27, '2027-06-19').length, 0);
+  // Min 1: the md's default (Stay to − 1) is the last show day.
+  const one = lateMay({ Deal: '% off', Amount: 10, 'Min nights': 1 });
+  assert.equal(parseWebsiteOffers([HEADER, one], P27, '2027-06-18').length, 1);
+  assert.equal(parseWebsiteOffers([HEADER, one], P27, '2027-06-19').length, 0);
 });
 
 test('bungalow: blank → Any, B1/B2/B3 kept (case/spaces ignored), anything else skipped', () => {
@@ -150,4 +152,26 @@ test('todayInSofia uses Bulgarian local time (UTC+2 winter, UTC+3 summer)', () =
   assert.equal(todayInSofia(new Date('2026-12-31T22:00:00Z')), '2027-01-01');
   assert.equal(todayInSofia(new Date('2027-06-30T20:59:00Z')), '2027-06-30');
   assert.equal(todayInSofia(new Date('2027-06-30T21:00:00Z')), '2027-07-01');
+});
+
+test('any dates, already started: the example stay starts today (fromDate), priced for today\'s nights', () => {
+  // Late May 5+2 (18 May – 19 Jun, Min 7). On 12 Jun the example is 12–19 Jun:
+  // 7 nights at €90 (12–18 Jun) → 630, two free → 450.
+  const [o] = parseWebsiteOffers([HEADER, lateMay()], P27, '2027-06-12');
+  assert.equal(o.fromDate, '2027-06-12');
+  assert.deepEqual([o.listPrice, o.offerPrice], [630, 450]);
+  assert.equal(o.startDate, '2027-05-18', 'the offer window itself is unchanged');
+});
+
+test('any dates: hidden once a minimum stay no longer fits before Stay to', () => {
+  // Min 7, Stay to 19 Jun: the last day a 7-night stay can start is 12 Jun.
+  assert.equal(parseWebsiteOffers([HEADER, lateMay()], P27, '2027-06-12').length, 1);
+  assert.equal(parseWebsiteOffers([HEADER, lateMay()], P27, '2027-06-13').length, 0);
+  // Show until can't keep it alive past that point either.
+  const g = lateMay({ 'Show until': s27(6, 18) });
+  assert.equal(parseWebsiteOffers([HEADER, g], P27, '2027-06-13').length, 0);
+});
+
+test('before the offer starts the example begins on Stay from', () => {
+  assert.equal(parse(lateMay())[0].fromDate, '2027-05-18');
 });

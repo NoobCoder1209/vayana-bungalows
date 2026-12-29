@@ -146,3 +146,15 @@ test('zero / null offers → single message card, count 0', () => {
     assert.equal(c.children[0].textContent, 'No current offers.');
   }
 });
+
+test('one night reads "1 night" / "min. 1 night" (BG "1 нощувка")', () => {
+  htmlLang = 'en';
+  const card = render([anyDates({ minNights: 1, nights: 1, deal: '% off', amount: 10 })]).children[0];
+  assert.equal(txt(card, '.offer-card__meta'), 'min. 1 night');
+  htmlLang = 'bg';
+  const bg = render([fixed({ nights: 1 })], {
+    fixedNightsLabel: '{nights} {nights_word}, само тези дати', nightOneLabel: 'нощувка', nightManyLabel: 'нощувки',
+  }).children[0];
+  assert.equal(txt(bg, '.offer-card__meta'), '1 нощувка, само тези дати');
+  htmlLang = 'en';
+});

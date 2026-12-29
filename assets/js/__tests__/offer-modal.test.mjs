@@ -165,3 +165,9 @@ test('openOfferModal: no saving → struck and save hidden', () => {
   assert.equal(currentModal._slots.struck.hidden, true);
   assert.equal(currentModal._slots.save.hidden, true);
 });
+
+test('an any-dates offer that has started links to the current month (fromDate)', () => {
+  htmlLang = 'en';
+  const url = new URL(buildOfferUrl(anyDates({ fromDate: '2027-06-12' })));
+  assert.equal(url.searchParams.get('offerMonth'), '2027-06');
+});

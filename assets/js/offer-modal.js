@@ -6,7 +6,8 @@
 // rule items (there is no runtime dict). The bottom "Take the offer" link:
 //   - fixed dates → the enquiry form, dates pre-filled and locked, with the
 //     offer price and the offer's bungalow (Any / B1–B3);
-//   - any dates   → /stay/ paged to the offer's month (?offerMonth=YYYY-MM),
+//   - any dates   → /stay/ paged to the offer's month (?offerMonth=YYYY-MM;
+//     the current month once the offer has started),
 //     scrolled to the offer's bungalow when it names one (?offerBungalow=B2),
 //     so the guest picks their own dates on the live calendars.
 //
@@ -15,7 +16,7 @@
 
 import {
   offerTitle, offerBadge, offerDealLine, offerKindLine,
-  offerPrices, bungalowName, fill,
+  offerPrices, bungalowName, fill, nightsWord,
 } from './offers.js';
 import { formatOfferDates, formatOfferDate } from './util/offer-dates.js';
 import { currentLocale, isDefaultLocale } from './util/current-locale.js';
@@ -53,7 +54,10 @@ export function buildOfferUrl(offer) {
   }
 
   const url = new URL(`${base}${localePrefix}stay/`, window.location.origin);
-  if (ISO_RE.test(o.startDate || '')) url.searchParams.set('offerMonth', o.startDate.slice(0, 7));
+  // The month the card's example stay starts in: today's once the offer has
+  // started (fromDate from the Worker), else the offer's first month.
+  const first = ISO_RE.test(o.fromDate || '') ? o.fromDate : o.startDate;
+  if (ISO_RE.test(first || '')) url.searchParams.set('offerMonth', first.slice(0, 7));
   if (specific) url.searchParams.set('offerBungalow', o.bungalow);
   return url.toString();
 }
@@ -123,13 +127,15 @@ export function openOfferModal(offer, triggerEl) {
     from: formatOfferDate(offer.startDate, locale),
     to: formatOfferDate(offer.endDate, locale),
     nights: offer.nights,
+    nights_word: nightsWord(offer.nights, ds),
     min: offer.minNights,
+    min_word: nightsWord(offer.minNights, ds),
   };
   const datesRule = modal.querySelector('[data-offer-slot="rule-dates"]');
   if (datesRule) {
     const tmpl = offer.fixedDates
-      ? (datesRule.dataset.fixedTmpl || "Only for {from} – {to} ({nights} nights). These dates can't be changed.")
-      : (datesRule.dataset.anyTmpl || 'Stay any time between {from} and {to}, minimum {min} nights in that period. Nights outside it are charged at the regular price.');
+      ? (datesRule.dataset.fixedTmpl || "Only for {from} – {to} ({nights} {nights_word}). These dates can't be changed.")
+      : (datesRule.dataset.anyTmpl || 'Stay any time between {from} and {to}, minimum {min} {min_word} in that period. Nights outside it are charged at the regular price.');
     datesRule.textContent = fill(tmpl, vars);
   }
   const bungalowRule = modal.querySelector('[data-offer-slot="rule-bungalow"]');

@@ -214,6 +214,13 @@ const KO = ['B1', 'B2', 'B3'];
 const boarded = (b1 = [], b2 = [], b3 = []) =>
   new Map([['B1', new Set(b1)], ['B2', new Set(b2)], ['B3', new Set(b3)]]);
 
+test('firstAvailableBungalow: a per-bungalow minimum (bungalow-only offer) picks the bungalow that allows the stay', () => {
+  // 3 nights: only B2 has a 3-night minimum (a B2-only offer) → B2, even though B1 is first and free.
+  const minFor = (k) => (k === 'B2' ? 3 : 5);
+  assert.equal(L.firstAvailableBungalow(boarded(), '2026-08-10', '2026-08-13', TODAY, KO, minFor), 'B2');
+  assert.equal(L.firstAvailableBungalow(boarded(), '2026-08-10', '2026-08-13', TODAY, KO, 5), null);
+});
+
 test('firstAvailableBungalow: all three free → B1 (numeric order)', () => {
   const key = L.firstAvailableBungalow(boarded(), '2026-08-10', '2026-08-15', TODAY, KO);
   assert.equal(key, 'B1');

@@ -95,9 +95,8 @@
       "modal_take": "Enquire about this offer",
       "price": "€{amount}",
       "from": "from",
-      "fixed_nights": "{nights} nights, these dates only",
-      "min_nights": "min. {min} nights",
-      "any_bungalow": "Any bungalow",
+      "fixed_nights": "{nights} {nights_word}, these dates only",
+      "min_nights": "min. {min} {min_word}",
       "bungalow": "{name} bungalow",
       "badge_pct": "−{amount}%",
       "badge_per_night": "−€{amount} / night",
@@ -107,9 +106,11 @@
       "deal_per_night": "€{amount} off every night",
       "deal_stay": "€{amount} off your stay",
       "deal_free": "Stay {nights} nights, pay for {paid}",
-      "rule_fixed": "Only for {from} – {to} ({nights} nights). These dates can't be changed.",
-      "rule_any": "Stay any time between {from} and {to}, minimum {min} nights in that period. Nights outside it are charged at the regular price.",
-      "rule_bungalow": "Valid for the {name} bungalow only."
+      "rule_fixed": "Only for {from} – {to} ({nights} {nights_word}). These dates can't be changed.",
+      "rule_any": "Stay any time between {from} and {to}, minimum {min} {min_word} in that period. Nights outside it are charged at the regular price.",
+      "rule_bungalow": "Valid for the {name} bungalow only.",
+      "night_one": "night",
+      "night_many": "nights"
     }
   },
   "stay": {

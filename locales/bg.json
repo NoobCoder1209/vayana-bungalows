@@ -95,9 +95,8 @@
       "modal_take": "Запитване за това предложение",
       "price": "{amount} €",
       "from": "от",
-      "fixed_nights": "{nights} нощувки, само тези дати",
-      "min_nights": "мин. {min} нощувки",
-      "any_bungalow": "Всяко свободно бунгало",
+      "fixed_nights": "{nights} {nights_word}, само тези дати",
+      "min_nights": "мин. {min} {min_word}",
       "bungalow": "Бунгало {name}",
       "badge_pct": "−{amount}%",
       "badge_per_night": "−{amount} € / нощ",
@@ -107,9 +106,11 @@
       "deal_per_night": "{amount} € по-малко на всяка нощувка",
       "deal_stay": "{amount} € отстъпка от престоя",
       "deal_free": "{nights} нощувки, плащате {paid}",
-      "rule_fixed": "Само за {from} – {to} ({nights} нощувки). Датите не могат да се променят.",
-      "rule_any": "Изберете дати между {from} и {to}, поне {min} нощувки в този период. Нощувките извън него са на редовна цена.",
-      "rule_bungalow": "Важи само за бунгало {name}."
+      "rule_fixed": "Само за {from} – {to} ({nights} {nights_word}). Датите не могат да се променят.",
+      "rule_any": "Изберете дати между {from} и {to}, поне {min} {min_word} в този период. Нощувките извън него са на редовна цена.",
+      "rule_bungalow": "Важи само за бунгало {name}.",
+      "night_one": "нощувка",
+      "night_many": "нощувки"
     }
   },
   "stay": {

@@ -20,6 +20,7 @@
 // Worker requires Turnstile, which itself requires JS, so no-JS users
 // genuinely cannot post the form).
 
+import { fixedOfferState, lockPicker, unlockPicker } from './util/offer-lock.js';
 import { Bulgarian } from 'flatpickr/dist/l10n/bg.js';
 import { currentLocale } from './util/current-locale.js';
 
@@ -515,21 +516,6 @@ export function initEnquiry() {
 
   const params = new URLSearchParams(window.location.search);
 
-  // URL-param pre-fill: `?offer=<text>` populates the message textarea when a
-  // visitor clicks "Take the offer" in the home-page offer modal. This IS free
-  // text composed from OUR OWN offers sheet, so we accept the value — but
-  // defensively: assigning to textarea.value is XSS-safe (it becomes a text
-  // node, never parsed as HTML), and we still (a) strip control chars,
-  // (b) cap length at MAX_MESSAGE_LEN so
-  // a tampered/overlong URL can't blow past the server guard, and (c)
-  // empty-only-fill (never clobber text the guest already typed). URLSearchParams.get already percent-decodes.
-  const offerParam = params.get('offer');
-  if (offerParam && !message.value.trim()) {
-    message.value = offerParam
-      .replace(/[\x00-\x1f\x7f]/g, " ")
-      .slice(0, MAX_MESSAGE_LEN);
-  }
-
   // URL-param pre-fill: `?bungalow=1|2|3` populates the invisible hidden field
   // when the visitor arrives from a specific bungalow's /stay/ pill. We accept
   // only the compact keys 1/2/3 (client-side hygiene; the Worker re-validates
@@ -589,30 +575,37 @@ export function initEnquiry() {
     }
   }
 
-  // Fixed-dates offer (?fixed=1 from the offer's "Take the offer"): the offer
-  // covers exactly these dates, so once BOTH were accepted above the pickers
-  // are locked and the offer note says which bungalow the offer is for. If
-  // either date was rejected (past, off-season, junk) nothing is locked — the
-  // guest just sees a normal form.
-  const offerBungalowParam = params.get('offerBungalow');
-  const offerBungalow = /^(Any|B[123])$/.test(offerBungalowParam || '') ? offerBungalowParam : '';
-  if (params.get('fixed') === '1' && fpCheckin.selectedDates.length && fpCheckout.selectedDates.length) {
-    for (const fp of [fpCheckin, fpCheckout]) {
-      fp.set('clickOpens', false);
-      fp.input.readOnly = true;
-      fp.input.setAttribute('aria-readonly', 'true');
-      fp.input.classList.add('is-locked');
-    }
-    if (offerBungalowInput) offerBungalowInput.value = offerBungalow || 'Any';
+  // Fixed-dates offer (?fixed=1): lock the pickers to the offer's dates and
+  // show the offer note — or, if either date was rejected above, drop the
+  // offer price/bungalow so they can't be recorded against other dates
+  // (see util/offer-lock.js).
+  const offer = fixedOfferState(params, fpCheckin.selectedDates.length > 0 && fpCheckout.selectedDates.length > 0);
+  if (offer.locked) {
+    lockPicker(fpCheckin);
+    lockPicker(fpCheckout);
+    if (offerBungalowInput) offerBungalowInput.value = offer.offerBungalow;
     if (offerNote) {
       const nd = offerNote.dataset;
-      const name = offerBungalow && offerBungalow !== 'Any' ? nd[`name${offerBungalow}`] : '';
+      const name = offer.offerBungalow !== 'Any' ? nd[`name${offer.offerBungalow}`] : '';
       offerNote.textContent = name
         ? (nd.bungalowTmpl || 'Offer dates are fixed. The offer is for the {name} bungalow.').replace(/\{name\}/g, name)
         : (nd.anyTmpl || 'Offer dates are fixed. The offer is for any free bungalow.');
       offerNote.hidden = false;
     }
+  } else if (offer.fixed) {
+    if (priceInput) priceInput.value = '';
+    if (bungalowInput) bungalowInput.value = '';
   }
+
+  // Undo the offer state (after a successful send, so a second enquiry from
+  // the same tab starts clean). Hidden inputs keep their value through
+  // form.reset(), so they are cleared explicitly.
+  const clearOfferState = () => {
+    unlockPicker(fpCheckin);
+    unlockPicker(fpCheckout);
+    for (const el of [priceInput, bungalowInput, offerBungalowInput]) if (el) el.value = '';
+    if (offerNote) { offerNote.textContent = ''; offerNote.hidden = true; }
+  };
 
   // Show an inline error and (optionally) mark a specific field. We set
   // aria-invalid AND wire the field to the error pill via aria-errormessage
@@ -773,6 +766,7 @@ export function initEnquiry() {
     // <input> value, but the picker still thinks a date is selected
     // and the next open shows it highlighted. Calling .clear() syncs
     // the picker with the cleared input.
+    clearOfferState();
     fpCheckin.clear();
     fpCheckout.clear();
     // After flatpickr.clear(), the check-out minDate is still anchored

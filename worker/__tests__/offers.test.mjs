@@ -191,7 +191,7 @@ test('GET /offers returns the public offers, fromPrice, and a 60s cache header',
       fromPrice: 75,
       offers: [{
         titleBg: 'Май −20%', titleEn: 'May 20% off', bungalow: 'B3', startDate: '2099-05-01', endDate: '2099-06-01',
-        fixedDates: false, minNights: 4, nights: 4, deal: '% off', amount: 20, listPrice: 300, offerPrice: 240, saving: 60,
+        fixedDates: false, minNights: 4, nights: 4, deal: '% off', amount: 20, fromDate: '2099-05-01', listPrice: 300, offerPrice: 240, saving: 60,
       }],
     });
   });
