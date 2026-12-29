@@ -105,10 +105,8 @@ filename or string appears in the staged diff. Bypass with
 
 ### Salt rotation
 
-`IP_HASH_SALT` is the privacy-bearing secret — rotating it makes
-historical `source_ip_hash` values uncorrelatable with any future
-submission. The privacy policy at `/privacy/` describes this property.
-Rotation is a manual ops task today; run:
+`IP_HASH_SALT` salts the in-memory IP hash used for rate limiting (the hash is
+no longer written to the sheet). Rotating it is optional; to do it, run:
 
 ```bash
 openssl rand -hex 32 | npx wrangler secret put IP_HASH_SALT

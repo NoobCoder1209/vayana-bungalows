@@ -263,12 +263,12 @@ export function validateBody(body) {
 
   // Bungalow — optional. The /stay/ pill sends a compact key ('1'|'2'|'3');
   // it's absent on direct /enquiries/ visits or the generic "Send an enquiry"
-  // CTA. We map the key to a human-readable label for the sheet and NEVER
-  // trust a client-supplied label — an unknown or missing value degrades to
+  // CTA. We map the key to the sheet's bungalow key (B1/B2/B3) and NEVER
+  // trust a client-supplied value — an unknown or missing value degrades to
   // '' (blank Column B), never a 400. Same rationale as the locale field: this
   // is UX metadata (which bungalow to reply about), not typed enquiry content,
   // so a tampered value must not fail an otherwise-valid submission. Because
-  // the label comes from our own map (not the client), no formula-neutralising
+  // the value comes from our own map (not the client), no formula-neutralising
   // is needed.
   const bungalowRaw = String(body.bungalow ?? '').trim();
   cleaned.bungalow = BUNGALOW_LABELS[bungalowRaw] || '';

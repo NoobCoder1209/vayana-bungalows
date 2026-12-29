@@ -966,9 +966,8 @@ export function initEnquiry() {
       // Informational: the Worker records its OWN price (Column M), not this.
       price: priceInput ? priceInput.value : '',
       // Emit-locale of the page the user submitted from. The Worker uses
-      // this to build a locale-aware redirect back (no-JS form path) AND
-      // to write a locale column on the Sheet so the reply-back operator
-      // knows which language to answer in.
+      // this to build a locale-aware redirect back (no-JS form path); it is
+      // not written to the sheet.
       locale: currentLocale(),
       'cf-turnstile-response': captchaToken,
     };

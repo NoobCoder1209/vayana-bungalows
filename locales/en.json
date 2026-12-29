@@ -427,12 +427,12 @@
       "form_flow": "Code 447· When you submit the form, your data is sent to a <strong>Cloudflare Worker</strong> running on Cloudflare's global edge network, which validates the submission and appends a row to a Google Sheet held in Google Workspace (EU region). See <a href=\"#sharing\">§6 Who we share data with</a> and <a href=\"#storage\">§7 Where data is stored</a> for the processors involved, and <a href=\"#retention\">§8 How long we keep data</a> for the retention period.",
       "captcha_title": "Code 448· 3.2 Technical data via Cloudflare Turnstile (anti-spam)",
       "captcha_intro": "Code 449· The enquiry form is protected against bots by <strong>Cloudflare Turnstile</strong> in managed mode. When you submit the form, Turnstile collects, on Cloudflare's behalf:",
-      "captcha_ip_before": "Code 450· Your IP address – sent by your browser directly to Cloudflare's",
+      "captcha_ip_before": "Code 450· Your IP address – passed by our Worker to Cloudflare's",
       "captcha_ip_after": "Code 451· endpoint together with the challenge token",
       "captcha_browser": "Code 452· Browser characteristics (user agent, screen size, plug-in list)",
       "captcha_signals": "Code 453· Interaction signals on the form page (mouse / keyboard movement timing)",
-      "captcha_note_before": "Code 454· The captcha data above does not pass through our servers in clear form – it goes directly from your browser to Cloudflare, which returns only a success / failure result to our Worker. To limit repeated submissions, our Worker briefly uses a salted SHA-256 <strong>hash</strong> of your IP address (not the raw address) in memory",
-      "captcha_note_after": "Code 455· ; the hash is not written to the Google Sheet or stored anywhere else. We rotate the salt periodically.",
+      "captcha_note_before": "Code 454· Cloudflare returns only a success / failure result to our Worker. Our Worker does not store your IP address: to limit repeated submissions it briefly keeps a salted SHA-256 <strong>hash</strong> of it in memory",
+      "captcha_note_after": "Code 455· ; neither the address nor the hash is written to the Google Sheet.",
       "maps_title": "Code 456· 3.3 Cookies and tracking from embedded Google Maps",
       "maps_body": "Code 457· The map on the <a href=\"/\">homepage</a> and on <a href=\"/contacts/\">Contacts</a> / <a href=\"/destination/\">Destination</a> embeds a Google Maps iframe. When the page loads the iframe, Google may set cookies in your browser and receive your IP address – this happens automatically as soon as the page is rendered, whether or not you interact with the map. We have no control over what Google collects in that context – please see Google's own privacy policy."
     },
@@ -461,7 +461,7 @@
       "intro": "Code 475· The static website itself contains no stored personal data. When you submit the enquiry form:",
       "item_edge": "Code 476· Your submission passes through Cloudflare's globally distributed edge network – the Worker that processes it runs on Cloudflare's edge close to your location, then writes only to the destinations below.",
       "item_sheet": "Code 477· The validated submission is appended as a row to a Google Sheet held in Google Workspace, with the storage region set to the European Union.",
-      "item_hash_before": "Code 478· Your IP address is never written to the sheet – neither the raw address nor a hash of it.",
+      "item_hash_before": "Code 478· Your IP address is no longer written to the sheet – neither the raw address nor a hash of it.",
       "encryption": "Code 480· In-flight TLS encryption is provided by Cloudflare (between your browser and the Worker) and by Google (between the Worker and the Sheets API). At-rest encryption on Google Workspace is provided by Google."
     },
     "retention": {

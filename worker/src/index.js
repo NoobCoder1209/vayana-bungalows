@@ -40,11 +40,11 @@ import { hashIp } from './lib/ip-hash.js';
 // declared, even when we bail before running the full validation. Both
 // callers must use the same allowlist — if a third locale is added,
 // update BOTH this constant AND validation.js's ALLOWED_LOCALES.
-// Longest /submit waits for the price lookup before saving without a price.
-const PRICE_LOOKUP_MS = 3000;
-
 const KNOWN_LOCALES = new Set(['en', 'bg']);
 const DEFAULT_LOCALE = 'en';
+
+// Longest /submit waits for the price lookup before saving without a price.
+const PRICE_LOOKUP_MS = 3000;
 
 function sniffLocale(body) {
   if (!body || typeof body !== 'object') return DEFAULT_LOCALE;
@@ -241,7 +241,7 @@ export default {
     try {
       ipHash = await hashIp(ip, env.IP_HASH_SALT);
     } catch {
-      // Salt missing / too short — refuse to write unsalted hashes (the
+      // Salt missing / too short — refuse to use unsalted hashes (the
       // privacy policy promises salted). 500 because this is a config
       // issue we (the operator) caused, not a client-correctable one.
       console.error('ip-hash-salt-missing — refusing to proceed without salted IP hashes');
@@ -384,10 +384,11 @@ export default {
     let bungalow = cleaned.bungalow || '';
     // At most PRICE_LOOKUP_MS: a slow/hanging Sheets read must never hold up
     // saving the enquiry — it is saved without a price instead.
+    let timer;
     try {
       const { offers, bands } = await Promise.race([
         getCachedSheetData(env),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('price-timeout')), PRICE_LOOKUP_MS)),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('price-timeout')), PRICE_LOOKUP_MS); }),
       ]);
       const r = bestPrice(offers, cleaned.checkin, cleaned.checkout, bands, cleaned.bungalow || null);
       if (r) {
@@ -396,6 +397,8 @@ export default {
       }
     } catch {
       console.error('submit.price-unavailable');
+    } finally {
+      clearTimeout(timer);
     }
 
     // 10. Write to the Website enquiries tab

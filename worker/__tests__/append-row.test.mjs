@@ -56,10 +56,10 @@ const submitReq = (body) => new Request('https://w.example/submit', {
   body,
 });
 
-// Mock every upstream: OAuth, Turnstile, the two reads and the append (any other
-// write is captured in `writes`, which must stay empty).
-function withSheets({ offers = [OFFER_HEADER], prices = BANDS, appendRow = 7, offerWrite = 200 } = {}, run) {
+// Mock every upstream: OAuth, Turnstile, the two reads and the append.
+function withSheets({ offers = [OFFER_HEADER], prices = BANDS } = {}, run) {
   const real = globalThis.fetch;
+  // writes: EVERY non-GET request to the Sheets API (must be exactly the one append).
   const cap = { append: null, appendUrl: null, writes: [] };
   globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
@@ -71,14 +71,13 @@ function withSheets({ offers = [OFFER_HEADER], prices = BANDS, appendRow = 7, of
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     }
     if (u.includes('sheets.googleapis.com')) {
-      if (u.includes(':append')) {
-        cap.appendUrl = d;
-        cap.append = JSON.parse(opts.body);
-        return new Response(JSON.stringify({ updates: { updatedRange: `'Website enquiries'!A${appendRow}:N${appendRow}` } }), { status: 200 });
-      }
-      if (opts.method === 'PUT') {
-        cap.writes.push({ url: d, body: JSON.parse(opts.body) });
-        return new Response('{}', { status: offerWrite });
+      if ((opts.method || 'GET') !== 'GET') {
+        cap.writes.push(d);
+        if (u.includes(':append')) {
+          cap.appendUrl = d;
+          cap.append = JSON.parse(opts.body);
+        }
+        return new Response('{}', { status: 200 });
       }
       const answer = d.includes("'Website offers'") ? offers : prices;
       if (answer === 'HANG') return new Promise(() => {});
@@ -117,7 +116,7 @@ test('row contents: date serials, B1/B2/B3, numbers, the Worker\'s price, consen
     assert.equal(row[11], 'Hi');
     assert.equal(row[12], 4 * 90 + 120, 'M Price: 15–18 Jun at 90 + 19 Jun at 120, worked out by the Worker');
     assert.equal(row[13], true);
-    assert.equal(cap.writes.length, 0, 'only the A:N append, no other write');
+    assert.equal(cap.writes.length, 1, 'exactly one write: the A:N append');
   });
 });
 
@@ -133,7 +132,7 @@ test('a bungalow offer: offer price in M, the bungalow in B, nothing else writte
     await submit(submitBody({ bungalow: '2' }));
     assert.equal(cap.append.values[0][12], 432, '480 − 10%');
     assert.equal(cap.append.values[0][1], 'B2');
-    assert.equal(cap.writes.length, 0);
+    assert.equal(cap.writes.length, 1);
   });
 });
 
@@ -167,8 +166,8 @@ test('a bungalow-only offer does not apply to another bungalow', async () => {
 test('never writes to O, P, Q or R', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody({ bungalow: '2' }));
-    assert.equal(cap.writes.length, 0, 'no write besides the A:N append');
-    assert.match(cap.appendUrl, /!A:N:append/);
+    assert.equal(cap.writes.length, 1, 'exactly one write to the Sheets API');
+    assert.match(cap.writes[0], /'Website enquiries'!A:N:append/);
   });
 });
 
@@ -224,5 +223,13 @@ test('party limits: adults+children > 4 and infants > 2 are rejected (400); at t
   await withSheets({}, async (cap) => {
     assert.equal((await submit(submitBody({ adults: '3', children: '1', infants: '2' }))).status, 200);
     assert.deepEqual(cap.append.values[0].slice(7, 10), [3, 1, 2]);
+  });
+});
+
+test('dates with no price (off-season night) → saved with a blank price', async () => {
+  // 29 Jun – 2 Jul 2099: 1 Jul has no band in the mocked Prices & Targets.
+  await withSheets({}, async (cap) => {
+    assert.equal((await submit(submitBody({ checkin: '2099-06-29', checkout: '2099-07-02', bungalow: '1' }))).status, 200);
+    assert.equal(cap.append.values[0][12], '');
   });
 });
