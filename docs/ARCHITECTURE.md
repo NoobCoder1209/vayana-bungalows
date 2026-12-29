@@ -32,7 +32,7 @@ flowchart LR
       Worker["/submit · /offers · /price"]
     end
 
-    Sheet[("Google Sheets<br/>Offers · Enquires (2026 sheet)<br/>Bookings · Prices & Targets (2027 sheet)")]
+    Sheet[("Google Sheet (2027)<br/>Bookings · Prices & Targets<br/>Website offers · Website enquiries")]
 
     Guest -->|loads pages| Pages
     Guest -->|reads availability| Bookings
@@ -131,7 +131,7 @@ sequenceDiagram
     participant Stay as /stay/ page
     participant W as Cloudflare Worker
     participant Enq as /enquiries/ page
-    participant S as Google Sheet (Enquires tab)
+    participant S as Google Sheet (Website enquiries tab)
 
     G->>Stay: pick a ≥5-night range on the calendar
     Stay->>W: POST /price {checkin, checkout, bungalow}
@@ -144,19 +144,16 @@ sequenceDiagram
     G->>Enq: fill name/email/phone, solve Turnstile captcha, submit
     Enq->>W: POST /submit (form data + captcha token)
     W->>W: validate · rate-limit · captcha · honeypot (see §6)
-    W->>S: append a row (name … price … locale)
+    W->>S: row A:N (+ offer in S:T)
     W-->>Enq: 200 ok → "Thank you" screen
 ```
 
-**Key point:** the price shown on `/stay/` is carried to the enquiry as a URL
-param, dropped into a hidden field, and written by the Worker into the **Price
-column (L)** of the Enquires tab. If `/price` can't produce a number, the guest
-can still enquire — the price is just left blank for the owner to fill.
+**Key point:** the price in the sheet (**Price (€), column M**) is worked out by
+the Worker itself for the enquiry's dates and bungalow, with the same engine as
+`/price`; the price the browser shows travels in the link but is ignored. If an
+offer applied, its title and bungalow go to **S / T**. If the prices can't be
+read, the enquiry is still saved with a blank price.
 
-> **Note:** the `/stay/` pill is the only source of `?price` today. The home-page
-> Offers modal links to the enquiry with the offer message (`?offer=…`) but does
-> **not** pass a price in the current phase — the enquiry form reads `?price`
-> either way, so a modal-originated enquiry simply arrives price-less.
 
 ---
 
@@ -353,7 +350,7 @@ straight to `main`.
 - **Website offers** — the 2027 spreadsheet's tab holding the offers.
 - **Prices & Targets** — the 2027 spreadsheet's tab holding the seasonal rate
   table.
-- **Enquires tab** — where submitted enquiries land as rows (price = Column L).
+- **Website enquiries** — the 2027 spreadsheet's tab where enquiries land (price = M, offer = S/T).
 - **bookings.json** — a generated availability snapshot the calendar reads; refreshed
   by a cron Action, never hand-edited.
 - **Turnstile** — Cloudflare's captcha, verified server-side before any sheet write.

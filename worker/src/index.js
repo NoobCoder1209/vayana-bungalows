@@ -371,13 +371,31 @@ export default {
       );
     }
 
-    // 9. Append to sheet
+    // 9. Price — worked out by the Worker for the enquiry's own dates and
+    //    bungalow (same engine as /price); the browser's ?price is NOT trusted.
+    //    If the prices/offers can't be read, the enquiry is still saved, just
+    //    without a price or offer.
+    const cleaned = validation.cleaned;
+    let price = '';
+    let offerTitle = '';
+    let offerBungalow = '';
     try {
-      await appendEnquiry(env, {
-        timestamp: new Date().toISOString(),
-        ...validation.cleaned,
-        source_ip_hash: ipHash,
-      });
+      const { offers, bands } = await getCachedSheetData(env);
+      const r = bestPrice(offers, cleaned.checkin, cleaned.checkout, bands, cleaned.bungalow || null);
+      if (r) {
+        price = r.total;
+        if (r.applied) {
+          offerTitle = r.offer.titleBg;
+          offerBungalow = r.offer.bungalow;
+        }
+      }
+    } catch {
+      console.error('submit.price-unavailable');
+    }
+
+    // 10. Write to the Website enquiries tab
+    try {
+      await appendEnquiry(env, { ...cleaned, now: new Date(), price, offerTitle, offerBungalow });
     } catch {
       // Generic log only — never echo the underlying error (could leak SA fragments).
       console.error('sheets.append failed');
@@ -392,7 +410,7 @@ export default {
       );
     }
 
-    // 10. Success
+    // 11. Success
     return isJson
       ? jsonResponse({ ok: true }, 200, request, env)
       : redirectResponse('/enquiries/thanks/', request, env, locale);

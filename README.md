@@ -66,48 +66,33 @@ of search results; `public/404.html` is the not-found page. The Cloudflare
 Worker at `worker/` deploys via
 `.github/workflows/deploy-worker.yml` when `worker/**` changes.
 
-### Google Sheet schema (worker prerequisite)
+### Website enquiries tab (worker prerequisite)
 
-The Worker appends every enquiry as a row to a Google Sheet. Adding /
-removing columns in the Worker's `sheets.js` REQUIRES a manual schema
-change on the Sheet BEFORE the deploy — otherwise new rows land in
-header-less columns and analytics splitters silently drift.
+The Worker writes every enquiry as a row to the **Website enquiries** tab of
+the 2027 spreadsheet (`DATA_SHEET_ID` · `ENQUIRIES_TAB`). It writes only the
+columns below; **O Status** and **R Nights** are the owner's ARRAYFORMULAs and
+**P Booking No.** / **Q Closed reason** are typed by the owner — the Worker
+never touches O–R (writing there would break the formulas).
 
-Current schema (column order in `worker/src/sheets.js`):
+| Col | Header | Written by the Worker |
+|-----|--------|-----------------------|
+| A | Received | now, Bulgarian time (date-time serial) |
+| B | Bungalow | B1 / B2 / B3, or blank |
+| C | Name | trimmed, formula-neutralised |
+| D | Email | validated, trimmed |
+| E | Phone | validated (digits, spaces, `-()`, leading `+`) |
+| F / G | Check-in / Check-out | date serials |
+| H–K | Adults, Children, Infants, Pets | numbers |
+| L | Message | trimmed, formula-neutralised |
+| M | Price (€) | **worked out by the Worker** (same engine as `/price`); blank if prices can't be read. The browser's price is ignored. |
+| N | Consent | TRUE |
+| S | Offer | BG title of the offer that priced the stay (blank if none) |
+| T | Offer bungalow | that offer's Bungalow (Any / B1 / B2 / B3) |
 
-| Col | Header       | Source                              |
-|-----|--------------|-------------------------------------|
-| A   | Timestamp    | ISO 8601 UTC                        |
-| B   | Ref          | Generated ref (see `lib/ref.js`)    |
-| C   | Name         | Trimmed, formula-neutralised        |
-| D   | Email        | Validated, trimmed                  |
-| E   | Phone        | Validated, trimmed                  |
-| F   | Check-in     | YYYY-MM-DD (local time)             |
-| G   | Check-out    | YYYY-MM-DD (local time)             |
-| H   | Adults       | 1..4                                |
-| I   | Children     | 0..4                                |
-| J   | Infants      | 0..4                                |
-| K   | Message      | Trimmed, formula-neutralised        |
-| L   | Consent      | Always "true" on stored rows        |
-| M   | Source IP hash | SHA-256(cf-connecting-ip + salt)  |
-| N   | **Locale**   | 'en' or 'bg' (added in Task #167)   |
-
-**Before deploying a Worker revision that changes the column count:**
-
-1. Open the "Enquires" tab of the sheet.
-2. Extend / adjust the header row so cell `<col-letter>1` matches the
-   new column's name (e.g. add "Locale" to `N1` when introducing column N).
-3. Verify `worker/src/sheets.js`'s `range` matches the new letter suffix
-   (e.g. `A:N` after adding column N).
-4. Deploy the Worker (`gh workflow run deploy-worker.yml` or a push to
-   `worker/**`).
-5. Post-deploy smoke: submit one form-mode + one JSON-mode enquiry and
-   verify the new column's value appears correctly in the sheet.
-
-Skipping step 2 lands new data in an un-labelled column; historical
-rows keep their old length so any pivot-table splitting by column
-count breaks silently. There is no automated check for this — the
-sheet schema is out-of-band from the Worker code.
+Values are written RAW into the tab's pre-formatted rows (`OVERWRITE`).
+**Changing the columns** needs the header row in the sheet and
+`worker/src/sheets.js` (`appendEnquiry`) changed together, then a smoke test:
+send one enquiry and check every column.
 
 ## Structure
 

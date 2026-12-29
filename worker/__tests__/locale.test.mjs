@@ -79,22 +79,22 @@ test('validateBody: padded but valid locale is trimmed and accepted', () => {
 // mapped to a human label for Column B. Unknown/missing degrades to '' (blank
 // column) and must NEVER invalidate the submission — same contract as locale.
 
-test('validateBody: bungalow="1" maps to cleaned.bungalow="Bungalow 1"', () => {
+test('validateBody: bungalow="1" maps to cleaned.bungalow="B1"', () => {
   const r = validateBody(baseBody({ bungalow: '1' }));
   assert.equal(r.ok, true);
-  assert.equal(r.cleaned.bungalow, 'Bungalow 1');
+  assert.equal(r.cleaned.bungalow, 'B1');
 });
 
-test('validateBody: bungalow="2" maps to "Bungalow 2"', () => {
+test('validateBody: bungalow="2" maps to "B2"', () => {
   const r = validateBody(baseBody({ bungalow: '2' }));
   assert.equal(r.ok, true);
-  assert.equal(r.cleaned.bungalow, 'Bungalow 2');
+  assert.equal(r.cleaned.bungalow, 'B2');
 });
 
-test('validateBody: bungalow="3" maps to "Bungalow 3"', () => {
+test('validateBody: bungalow="3" maps to "B3"', () => {
   const r = validateBody(baseBody({ bungalow: '3' }));
   assert.equal(r.ok, true);
-  assert.equal(r.cleaned.bungalow, 'Bungalow 3');
+  assert.equal(r.cleaned.bungalow, 'B3');
 });
 
 test('validateBody: missing bungalow key → cleaned.bungalow="" (blank, still ok)', () => {
@@ -118,7 +118,7 @@ test('validateBody: junk/non-string bungalow degrades to ""', () => {
 test('validateBody: padded bungalow key is trimmed and mapped', () => {
   const r = validateBody(baseBody({ bungalow: '  2  ' }));
   assert.equal(r.ok, true);
-  assert.equal(r.cleaned.bungalow, 'Bungalow 2');
+  assert.equal(r.cleaned.bungalow, 'B2');
 });
 
 test('validateBody: a client-supplied label (not a key) does NOT leak into the sheet', () => {

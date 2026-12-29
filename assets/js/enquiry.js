@@ -341,9 +341,8 @@ export function initEnquiry() {
   // ?price= that lands here so the enquiry records the end price. Absent on
   // direct visits; like bungalow, excluded from the missing-element bail below.
   const priceInput = form.querySelector('[data-enquiry-price]');
-  // Optional — a fixed-dates offer's ?offerBungalow= (Any|B1|B2|B3) and the
-  // note that tells the guest the dates are fixed and which bungalow it's for.
-  const offerBungalowInput = form.querySelector('[data-enquiry-offer-bungalow]');
+  // Optional — the note that tells the guest a fixed-dates offer's dates are
+  // fixed and which bungalow it's for (?offerBungalow=Any|B1|B2|B3).
   const offerNote = form.querySelector('[data-enquiry-offer-note]');
   const modal = document.getElementById('enquiry-modal');
 
@@ -519,7 +518,7 @@ export function initEnquiry() {
   // URL-param pre-fill: `?bungalow=1|2|3` populates the invisible hidden field
   // when the visitor arrives from a specific bungalow's /stay/ pill. We accept
   // only the compact keys 1/2/3 (client-side hygiene; the Worker re-validates
-  // and maps to a "Bungalow N" label). Anything else — junk, missing, or the
+  // and maps to B1/B2/B3). Anything else — junk, missing, or the
   // field itself absent — leaves the value blank, so a non-bungalow enquiry
   // records no bungalow (blank Column B). This value is structured, NOT prose:
   // it never touches the message textarea.
@@ -531,9 +530,8 @@ export function initEnquiry() {
   // URL-param pre-fill: `?price=<bare number>` populates the invisible price
   // field from the /stay/ pill (computed stay price) or a fixed-dates offer (its
   // offer price). Accept a plain amount with up to 2 decimals (client-side
-  // hygiene; the Worker re-validates). Junk, missing, or the field itself absent leaves it
-  // blank, so a non-priced enquiry records no price (blank Column L). Structured,
-  // NOT prose — never touches the message textarea.
+  // hygiene). Informational only: the Worker works out the price it records
+  // itself (Price column M) and ignores this value. Never touches the message.
   const priceParam = params.get('price');
   if (priceInput && /^\d{1,7}(?:\.\d{1,2})?$/.test(priceParam || '')) {
     priceInput.value = priceParam;
@@ -583,7 +581,6 @@ export function initEnquiry() {
   if (offer.locked) {
     lockPicker(fpCheckin);
     lockPicker(fpCheckout);
-    if (offerBungalowInput) offerBungalowInput.value = offer.offerBungalow;
     if (offerNote) {
       const nd = offerNote.dataset;
       const name = offer.offerBungalow !== 'Any' ? nd[`name${offer.offerBungalow}`] : '';
@@ -603,7 +600,7 @@ export function initEnquiry() {
   const clearOfferState = () => {
     unlockPicker(fpCheckin);
     unlockPicker(fpCheckout);
-    for (const el of [priceInput, bungalowInput, offerBungalowInput]) if (el) el.value = '';
+    for (const el of [priceInput, bungalowInput]) if (el) el.value = '';
     if (offerNote) { offerNote.textContent = ''; offerNote.hidden = true; }
   };
 
@@ -962,15 +959,12 @@ export function initEnquiry() {
       consent: consentInput.checked ? 'true' : 'false',
       // Which bungalow this enquiry came from, as a compact key ('1'|'2'|'3'),
       // or '' when it didn't originate from a /stay/ bungalow pill. The Worker
-      // maps it to a "Bungalow N" label for Column B; a blank value is fine.
+      // maps it to B1/B2/B3 for Column B; a blank value is fine.
       bungalow: bungalowInput ? bungalowInput.value : '',
       // The end price the guest is enquiring about (bare number as a string),
       // or '' when the enquiry didn't come from a /stay/ pill or Offers modal.
-      // The Worker sanitises it to digits for Column L; a blank value is fine.
+      // Informational: the Worker records its OWN price (Column M), not this.
       price: priceInput ? priceInput.value : '',
-      // A fixed-dates offer's bungalow (Any|B1|B2|B3), or ''. Recorded once
-      // the Enquiries tab moves to the 2027 sheet.
-      offerBungalow: offerBungalowInput ? offerBungalowInput.value : '',
       // Emit-locale of the page the user submitted from. The Worker uses
       // this to build a locale-aware redirect back (no-JS form path) AND
       // to write a locale column on the Sheet so the reply-back operator
