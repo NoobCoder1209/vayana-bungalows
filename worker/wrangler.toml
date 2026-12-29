@@ -35,8 +35,8 @@ SITE_BASE = ""
 #     (inclusive, last night at that rate) · D €/night;
 #   - OFFERS_TAB, range A2:N52 — the website offers (row 2 = headers, found by
 #     name; L Note and M Kind are never used).
-#   - ENQUIRIES_TAB, A:N + S:T — where /submit writes each enquiry (O–R are
-#     the owner's formulas / columns and are never written).
+#   - ENQUIRIES_TAB, A:N — where /submit writes each enquiry (O–R are the
+#     owner's formulas / columns and are never written).
 # The Worker's service account (vayana-enquiries-writer@…) needs EDITOR on the
 # 2027 file (it appends enquiries). Plain [vars]: a spreadsheet ID is not a secret (useless without
 # access), nor are tab names.

@@ -126,26 +126,20 @@ const num = (v) => (v === '' || v === undefined || v === null ? '' : Number(v));
 
 /**
  * Write one enquiry to the 2027 spreadsheet's Website enquiries tab
- * (DATA_SHEET_ID · ENQUIRIES_TAB):
+ * (DATA_SHEET_ID · ENQUIRIES_TAB), columns A:N only:
  *
- *   A Received (date-time) | B Bungalow (B1|B2|B3|'') | C Name | D Email |
- *   E Phone | F Check-in (date) | G Check-out (date) | H Adults | I Children |
- *   J Infants | K Pets | L Message | M Price (€) | N Consent
- *
- * then S Offer (the applied offer's BG title) | T Offer bungalow (Any|B1|B2|B3
- * — a copy of the offer's Bungalow column), both blank when no offer applied.
- * S:T are ALWAYS written, so a row the owner cleared (instead of deleting) and
- * that the next append reuses can't keep a previous guest's offer.
+ *   A Received (date-time) | B Bungalow (B1|B2|B3, Any for an any-bungalow
+ *   offer, or '') | C Name | D Email | E Phone | F Check-in (date) |
+ *   G Check-out (date) | H Adults | I Children | J Infants | K Pets |
+ *   L Message | M Price (€) | N Consent
  *
  * Columns O (Status) and R (Nights) are the owner's ARRAYFORMULAs, and P/Q
  * are typed by the owner: they are NEVER written (writing into O or R would
- * break the formula for the whole column). So the row goes to A:N, and the
- * offer, if any, to S:T of the SAME row in a second call.
+ * break the formula for the whole column).
  *
  * Values are RAW (never parsed as formulas). insertDataOption=OVERWRITE fills
  * the tab's pre-formatted empty rows instead of inserting unformatted ones.
- * Throws on a failed A:N write (route → 502); a failed S:T write is only
- * logged — the enquiry itself is already saved.
+ * Throws on a failed write (route → 502).
  */
 export async function appendEnquiry(env, row) {
   if (!env.DATA_SHEET_ID || !env.ENQUIRIES_TAB) {
@@ -186,27 +180,6 @@ export async function appendEnquiry(env, row) {
   if (!res.ok) {
     // Status only — never the body.
     throw new Error(`sheets-append-failed:${res.status}`);
-  }
-
-  // Which row was written, e.g. "'Website enquiries'!A7:N7" → 7.
-  let rowNo = null;
-  try {
-    const payload = await res.json();
-    const m = /![A-Z]+(\d+):[A-Z]+\d+$/.exec(payload?.updates?.updatedRange || '');
-    rowNo = m ? Number(m[1]) : null;
-  } catch { /* fall through */ }
-  if (!rowNo) {
-    console.error('sheets.offer-row-unknown');
-    return;
-  }
-  try {
-    const r2 = await fetch(
-      `${base}${encodeURIComponent(`${tab}!S${rowNo}:T${rowNo}`)}?valueInputOption=RAW`,
-      { method: 'PUT', headers, body: JSON.stringify({ values: [[row.offerTitle || '', row.offerBungalow || '']] }) },
-    );
-    if (!r2.ok) console.error(`sheets.offer-write-failed:${r2.status}`);
-  } catch {
-    console.error('sheets.offer-write-failed');
   }
 }
 

@@ -377,11 +377,11 @@ export default {
     // 9. Price — worked out by the Worker for the enquiry's own dates and
     //    bungalow (same engine as /price); the browser's ?price is NOT trusted.
     //    If the prices/offers can't be read, the enquiry is still saved, just
-    //    without a price or offer.
+    //    without a price. Column B gets the guest's bungalow, or — when the
+    //    price came from an offer for any bungalow — "Any".
     const cleaned = validation.cleaned;
     let price = '';
-    let offerTitle = '';
-    let offerBungalow = '';
+    let bungalow = cleaned.bungalow || '';
     // At most PRICE_LOOKUP_MS: a slow/hanging Sheets read must never hold up
     // saving the enquiry — it is saved without a price instead.
     try {
@@ -392,10 +392,7 @@ export default {
       const r = bestPrice(offers, cleaned.checkin, cleaned.checkout, bands, cleaned.bungalow || null);
       if (r) {
         price = r.total;
-        if (r.applied) {
-          offerTitle = r.offer.titleBg || r.offer.titleEn || '(untitled offer)';
-          offerBungalow = r.offer.bungalow;
-        }
+        if (r.applied && !bungalow) bungalow = r.offer.bungalow; // 'Any'
       }
     } catch {
       console.error('submit.price-unavailable');
@@ -403,7 +400,7 @@ export default {
 
     // 10. Write to the Website enquiries tab
     try {
-      await appendEnquiry(env, { ...cleaned, now: new Date(), price, offerTitle, offerBungalow });
+      await appendEnquiry(env, { ...cleaned, now: new Date(), price, bungalow });
     } catch {
       // Generic log only — never echo the underlying error (could leak SA fragments).
       console.error('sheets.append failed');

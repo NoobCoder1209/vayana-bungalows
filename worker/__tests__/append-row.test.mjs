@@ -2,8 +2,9 @@
 // spreadsheet's "Website enquiries" tab. Drives a real POST /submit through
 // worker.fetch and captures the exact requests sent to the Sheets API:
 //   - the A:N append (14 values, RAW, OVERWRITE into the pre-formatted rows);
-//   - the S:T write of the applied offer (title + offer bungalow);
-//   - never anything in O (Status formula), P/Q (owner) or R (Nights formula).
+//   - nothing else: never O (Status formula), P/Q (owner), R (Nights formula)
+//     or anything to the right — the header row is protected and the offer
+//     shows up only as "Any" in B (any-bungalow offer) and its price in M.
 // The price is worked out by the Worker (same engine as /price) from the
 // Prices & Targets + Website offers reads, which are mocked here too.
 
@@ -55,7 +56,8 @@ const submitReq = (body) => new Request('https://w.example/submit', {
   body,
 });
 
-// Mock every upstream: OAuth, Turnstile, the two reads, the append and the S:T write.
+// Mock every upstream: OAuth, Turnstile, the two reads and the append (any other
+// write is captured in `writes`, which must stay empty).
 function withSheets({ offers = [OFFER_HEADER], prices = BANDS, appendRow = 7, offerWrite = 200 } = {}, run) {
   const real = globalThis.fetch;
   const cap = { append: null, appendUrl: null, writes: [] };
@@ -115,8 +117,7 @@ test('row contents: date serials, B1/B2/B3, numbers, the Worker\'s price, consen
     assert.equal(row[11], 'Hi');
     assert.equal(row[12], 4 * 90 + 120, 'M Price: 15–18 Jun at 90 + 19 Jun at 120, worked out by the Worker');
     assert.equal(row[13], true);
-    assert.equal(cap.writes.length, 1);
-    assert.deepEqual(cap.writes[0].body.values, [['', '']], 'no offer → S:T written blank (clears a reused row)');
+    assert.equal(cap.writes.length, 0, 'only the A:N append, no other write');
   });
 });
 
@@ -127,13 +128,31 @@ test('the browser\'s price is ignored (a tampered ?price can\'t reach the sheet)
   });
 });
 
-test('an applied offer: offer price in M, offer title + bungalow in S:T of the same row', async () => {
-  await withSheets({ offers: [OFFER_HEADER, B2_JUNE], appendRow: 12 }, async (cap) => {
+test('a bungalow offer: offer price in M, the bungalow in B, nothing else written', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody({ bungalow: '2' }));
     assert.equal(cap.append.values[0][12], 432, '480 − 10%');
-    assert.equal(cap.writes.length, 1);
-    assert.ok(cap.writes[0].url.includes("'Website enquiries'!S12:T12"), cap.writes[0].url);
-    assert.deepEqual(cap.writes[0].body.values, [['Юни в Lemon', 'B2']]);
+    assert.equal(cap.append.values[0][1], 'B2');
+    assert.equal(cap.writes.length, 0);
+  });
+});
+
+// A fixed-dates offer for any bungalow (15–20 Jun 2099, €20 off per night).
+const ANY_FIXED = [true, 'Юни', 'June', 'Any', serial(2099, 6, 15), serial(2099, 6, 20), '',
+  '€ off per night', 20, true, '', '', '', 'On site'];
+
+test('an any-bungalow offer with no bungalow picked: B = "Any", offer price in M', async () => {
+  await withSheets({ offers: [OFFER_HEADER, ANY_FIXED] }, async (cap) => {
+    await submit(submitBody());
+    assert.equal(cap.append.values[0][1], 'Any');
+    assert.equal(cap.append.values[0][12], 480 - 5 * 20);
+  });
+});
+
+test('an any-bungalow offer when the guest came from a bungalow: B keeps that bungalow', async () => {
+  await withSheets({ offers: [OFFER_HEADER, ANY_FIXED] }, async (cap) => {
+    await submit(submitBody({ bungalow: '3' }));
+    assert.equal(cap.append.values[0][1], 'B3');
   });
 });
 
@@ -141,15 +160,15 @@ test('a bungalow-only offer does not apply to another bungalow', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody({ bungalow: '1' }));
     assert.equal(cap.append.values[0][12], 480);
-    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
+    assert.equal(cap.append.values[0][1], 'B1');
   });
 });
 
 test('never writes to O, P, Q or R', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody({ bungalow: '2' }));
-    const ranges = [cap.appendUrl, ...cap.writes.map((w) => w.url)];
-    for (const r of ranges) assert.doesNotMatch(r, /![OPQR]\d*:|:[OPQR]\d*(\?|:|$)/, r);
+    assert.equal(cap.writes.length, 0, 'no write besides the A:N append');
+    assert.match(cap.appendUrl, /!A:N:append/);
   });
 });
 
@@ -157,22 +176,14 @@ test('prices/offers unreadable → the enquiry is still saved, with a blank pric
   await withSheets({ prices: 500 }, async (cap) => {
     assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
     assert.equal(cap.append.values[0][12], '');
-    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
+    assert.equal(cap.append.values[0][1], 'B2');
   });
 });
 
-test('a failed S:T write does not fail the enquiry (the row is already saved)', async () => {
-  await withSheets({ offers: [OFFER_HEADER, B2_JUNE], offerWrite: 500 }, async (cap) => {
-    assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
-    assert.ok(cap.append);
-  });
-});
-
-test('no bungalow → B blank; only Any offers can apply', async () => {
+test('no bungalow and no any-bungalow offer → B blank', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody());
-    assert.equal(cap.append.values[0][1], '');
-    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
+    assert.equal(cap.append.values[0][1], '', 'a B2-only offer does not apply, so no "Any" either');
   });
 });
 
@@ -193,14 +204,6 @@ test('sofiaDateTimeSerial: Bulgarian local time (UTC+2 winter, UTC+3 summer)', (
   assert.equal(sofiaDateTimeSerial(new Date('2027-07-15T10:30:00Z')), serial(2027, 7, 15) + 13.5 / 24);
   // 23:30 UTC on 31 Dec is already 1 Jan in Sofia.
   assert.equal(sofiaDateTimeSerial(new Date('2026-12-31T23:30:00Z')), serial(2027, 1, 1) + 1.5 / 24);
-});
-
-test('an unparseable updatedRange: the enquiry is still saved (200), S:T just skipped', async () => {
-  await withSheets({ offers: [OFFER_HEADER, B2_JUNE], appendRow: 'x' }, async (cap) => {
-    assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
-    assert.ok(cap.append);
-    assert.equal(cap.writes.length, 0);
-  });
 });
 
 test('a hanging price lookup does not hold up saving: saved after the timeout, price blank', async () => {

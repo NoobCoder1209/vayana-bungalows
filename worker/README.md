@@ -4,7 +4,7 @@ Cloudflare Worker that accepts submissions from the `/enquiries/` form on
 [vayana-bungalows](https://github.com/NoobCoder1209/vayana-bungalows),
 verifies a Cloudflare Turnstile captcha, and writes a row to the
 `Website enquiries` tab of the 2027 Google spreadsheet (`DATA_SHEET_ID` ·
-`ENQUIRIES_TAB`; columns A–N and S–T only — see the parent README). It also
+`ENQUIRIES_TAB`; columns A–N only — see the parent README). It also
 serves `/offers` and `/price` from the same spreadsheet.
 
 This Worker is the server-side half of issue

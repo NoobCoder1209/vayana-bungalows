@@ -70,14 +70,14 @@ Worker at `worker/` deploys via
 
 The Worker writes every enquiry as a row to the **Website enquiries** tab of
 the 2027 spreadsheet (`DATA_SHEET_ID` · `ENQUIRIES_TAB`). It writes only the
-columns below; **O Status** and **R Nights** are the owner's ARRAYFORMULAs and
+columns A–N below; **O Status** and **R Nights** are the owner's ARRAYFORMULAs and
 **P Booking No.** / **Q Closed reason** are typed by the owner — the Worker
 never touches O–R (writing there would break the formulas).
 
 | Col | Header | Written by the Worker |
 |-----|--------|-----------------------|
 | A | Received | now, Bulgarian time (date-time serial) |
-| B | Bungalow | B1 / B2 / B3, or blank |
+| B | Bungalow | B1 / B2 / B3; **Any** when the price came from an any-bungalow offer and no bungalow was picked; else blank |
 | C | Name | trimmed, formula-neutralised |
 | D | Email | validated, trimmed |
 | E | Phone | validated (digits, spaces, `-()`, leading `+`) |
@@ -86,8 +86,6 @@ never touches O–R (writing there would break the formulas).
 | L | Message | trimmed, formula-neutralised |
 | M | Price (€) | **worked out by the Worker** (same engine as `/price`); blank if prices can't be read. The browser's price is ignored. |
 | N | Consent | TRUE |
-| S | Offer | BG title of the offer that priced the stay (blank if none) |
-| T | Offer bungalow | that offer's Bungalow (Any / B1 / B2 / B3) |
 
 Values are written RAW into the tab's pre-formatted rows (`OVERWRITE`).
 **Changing the columns** needs the header row in the sheet and

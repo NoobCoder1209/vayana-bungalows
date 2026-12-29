@@ -144,15 +144,16 @@ sequenceDiagram
     G->>Enq: fill name/email/phone, solve Turnstile captcha, submit
     Enq->>W: POST /submit (form data + captcha token)
     W->>W: validate · rate-limit · captcha · honeypot (see §6)
-    W->>S: row A:N (+ offer in S:T)
+    W->>S: row A:N
     W-->>Enq: 200 ok → "Thank you" screen
 ```
 
 **Key point:** the price in the sheet (**Price (€), column M**) is worked out by
 the Worker itself for the enquiry's dates and bungalow, with the same engine as
 `/price`; the price the browser shows travels in the link but is ignored. If an
-offer applied, its title and bungalow go to **S / T**. If the prices can't be
-read, the enquiry is still saved with a blank price.
+any-bungalow offer priced the stay and no bungalow was picked, **Bungalow (B)**
+says "Any". If the prices can't be read, the enquiry is still saved with a blank
+price.
 
 
 ---
@@ -350,7 +351,7 @@ straight to `main`.
 - **Website offers** — the 2027 spreadsheet's tab holding the offers.
 - **Prices & Targets** — the 2027 spreadsheet's tab holding the seasonal rate
   table.
-- **Website enquiries** — the 2027 spreadsheet's tab where enquiries land (price = M, offer = S/T).
+- **Website enquiries** — the 2027 spreadsheet's tab where enquiries land (price = M).
 - **bookings.json** — a generated availability snapshot the calendar reads; refreshed
   by a cron Action, never hand-edited.
 - **Turnstile** — Cloudflare's captcha, verified server-side before any sheet write.
