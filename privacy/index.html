@@ -290,8 +290,8 @@
               <li data-i18n="privacy.collect.captcha_signals">Interaction signals on the form page (mouse / keyboard movement timing)</li>
             </ul>
             <p>
-              <span data-i18n-html="privacy.collect.captcha_note_before">The captcha data above does not pass through our servers in clear form – it goes directly from your browser to Cloudflare, which returns only a success / failure result to our Worker. Our Worker logs only a salted SHA-256 <strong>hash</strong> of your IP address (not the raw address) into the Google Sheet, as</span>
-              <code>source_ip_hash</code><span data-i18n="privacy.collect.captcha_note_after">, so we can correlate repeat enquiries without storing identifying data. We rotate the salt periodically; rotation makes earlier hashes uncorrelatable with any future submission, which is the intended privacy property.</span>
+              <span data-i18n-html="privacy.collect.captcha_note_before">The captcha data above does not pass through our servers in clear form – it goes directly from your browser to Cloudflare, which returns only a success / failure result to our Worker. To limit repeated submissions, our Worker briefly uses a salted SHA-256 <strong>hash</strong> of your IP address (not the raw address) in memory</span>
+<span data-i18n="privacy.collect.captcha_note_after">; the hash is not written to the Google Sheet or stored anywhere else. We rotate the salt periodically.</span>
             </p>
 
             <h3 data-i18n="privacy.collect.maps_title">3.3 Cookies and tracking from embedded Google Maps</h3>
@@ -361,11 +361,7 @@
             <ul>
               <li data-i18n="privacy.storage.item_edge">Your submission passes through Cloudflare's globally distributed edge network – the Worker that processes it runs on Cloudflare's edge close to your location, then writes only to the destinations below.</li>
               <li data-i18n="privacy.storage.item_sheet">The validated submission is appended as a row to a Google Sheet held in Google Workspace, with the storage region set to the European Union.</li>
-              <li>
-                <span data-i18n="privacy.storage.item_hash_before">Only a salted SHA-256 hash of your IP address is written to the sheet (in the</span>
-                <code>source_ip_hash</code>
-                <span data-i18n="privacy.storage.item_hash_after">column) – the raw IP is never stored at rest on our side.</span>
-              </li>
+              <li data-i18n="privacy.storage.item_hash_before">Your IP address is never written to the sheet – neither the raw address nor a hash of it.</li>
             </ul>
             <p data-i18n="privacy.storage.encryption">
               In-flight TLS encryption is provided by Cloudflare (between

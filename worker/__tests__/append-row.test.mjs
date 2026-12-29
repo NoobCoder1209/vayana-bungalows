@@ -79,6 +79,7 @@ function withSheets({ offers = [OFFER_HEADER], prices = BANDS, appendRow = 7, of
         return new Response('{}', { status: offerWrite });
       }
       const answer = d.includes("'Website offers'") ? offers : prices;
+      if (answer === 'HANG') return new Promise(() => {});
       if (typeof answer === 'number') return new Response('nope', { status: answer });
       return new Response(JSON.stringify({ range: 'r', values: answer }), { status: 200 });
     }
@@ -114,7 +115,8 @@ test('row contents: date serials, B1/B2/B3, numbers, the Worker\'s price, consen
     assert.equal(row[11], 'Hi');
     assert.equal(row[12], 4 * 90 + 120, 'M Price: 15–18 Jun at 90 + 19 Jun at 120, worked out by the Worker');
     assert.equal(row[13], true);
-    assert.equal(cap.writes.length, 0, 'no offer applied → nothing written to S:T');
+    assert.equal(cap.writes.length, 1);
+    assert.deepEqual(cap.writes[0].body.values, [['', '']], 'no offer → S:T written blank (clears a reused row)');
   });
 });
 
@@ -139,7 +141,7 @@ test('a bungalow-only offer does not apply to another bungalow', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody({ bungalow: '1' }));
     assert.equal(cap.append.values[0][12], 480);
-    assert.equal(cap.writes.length, 0);
+    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
   });
 });
 
@@ -155,7 +157,7 @@ test('prices/offers unreadable → the enquiry is still saved, with a blank pric
   await withSheets({ prices: 500 }, async (cap) => {
     assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
     assert.equal(cap.append.values[0][12], '');
-    assert.equal(cap.writes.length, 0);
+    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
   });
 });
 
@@ -170,7 +172,7 @@ test('no bungalow → B blank; only Any offers can apply', async () => {
   await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
     await submit(submitBody());
     assert.equal(cap.append.values[0][1], '');
-    assert.equal(cap.writes.length, 0);
+    assert.deepEqual(cap.writes[0].body.values, [['', '']]);
   });
 });
 
@@ -185,10 +187,29 @@ test('missing DATA_SHEET_ID / ENQUIRIES_TAB → 502 downstream', async () => {
   }
 });
 
-test('sofiaDateTimeSerial: Bulgarian local time (UTC+2 winter)', () => {
-  // 2027-01-15 10:30 UTC = 12:30 in Sofia → serial of 2027-01-15 + 12.5h.
-  const s = sofiaDateTimeSerial(new Date('2027-01-15T10:30:00Z'));
-  assert.equal(s, serial(2027, 1, 15) + 12.5 / 24);
+test('sofiaDateTimeSerial: Bulgarian local time (UTC+2 winter, UTC+3 summer)', () => {
+  // 10:30 UTC = 12:30 in Sofia in January, 13:30 in July.
+  assert.equal(sofiaDateTimeSerial(new Date('2027-01-15T10:30:00Z')), serial(2027, 1, 15) + 12.5 / 24);
+  assert.equal(sofiaDateTimeSerial(new Date('2027-07-15T10:30:00Z')), serial(2027, 7, 15) + 13.5 / 24);
+  // 23:30 UTC on 31 Dec is already 1 Jan in Sofia.
+  assert.equal(sofiaDateTimeSerial(new Date('2026-12-31T23:30:00Z')), serial(2027, 1, 1) + 1.5 / 24);
+});
+
+test('an unparseable updatedRange: the enquiry is still saved (200), S:T just skipped', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE], appendRow: 'x' }, async (cap) => {
+    assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
+    assert.ok(cap.append);
+    assert.equal(cap.writes.length, 0);
+  });
+});
+
+test('a hanging price lookup does not hold up saving: saved after the timeout, price blank', async () => {
+  // Prices read never answers; the append must still happen (~3s timeout).
+  await withSheets({ prices: 'HANG' }, async (cap) => {
+    const res = await submit(submitBody({ bungalow: '1' }));
+    assert.equal(res.status, 200);
+    assert.equal(cap.append.values[0][12], '');
+  });
 });
 
 // ── Server-side party limits (parity with the client stepper) ───────────────

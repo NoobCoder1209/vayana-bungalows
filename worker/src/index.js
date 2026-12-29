@@ -40,6 +40,9 @@ import { hashIp } from './lib/ip-hash.js';
 // declared, even when we bail before running the full validation. Both
 // callers must use the same allowlist — if a third locale is added,
 // update BOTH this constant AND validation.js's ALLOWED_LOCALES.
+// Longest /submit waits for the price lookup before saving without a price.
+const PRICE_LOOKUP_MS = 3000;
+
 const KNOWN_LOCALES = new Set(['en', 'bg']);
 const DEFAULT_LOCALE = 'en';
 
@@ -379,13 +382,18 @@ export default {
     let price = '';
     let offerTitle = '';
     let offerBungalow = '';
+    // At most PRICE_LOOKUP_MS: a slow/hanging Sheets read must never hold up
+    // saving the enquiry — it is saved without a price instead.
     try {
-      const { offers, bands } = await getCachedSheetData(env);
+      const { offers, bands } = await Promise.race([
+        getCachedSheetData(env),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('price-timeout')), PRICE_LOOKUP_MS)),
+      ]);
       const r = bestPrice(offers, cleaned.checkin, cleaned.checkout, bands, cleaned.bungalow || null);
       if (r) {
         price = r.total;
         if (r.applied) {
-          offerTitle = r.offer.titleBg;
+          offerTitle = r.offer.titleBg || r.offer.titleEn || '(untitled offer)';
           offerBungalow = r.offer.bungalow;
         }
       }

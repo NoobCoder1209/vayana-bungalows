@@ -132,8 +132,10 @@ const num = (v) => (v === '' || v === undefined || v === null ? '' : Number(v));
  *   E Phone | F Check-in (date) | G Check-out (date) | H Adults | I Children |
  *   J Infants | K Pets | L Message | M Price (€) | N Consent
  *
- * then, when an offer applied, S Offer (its BG title) | T Offer bungalow
- * (Any|B1|B2|B3 — a copy of the offer's Bungalow column).
+ * then S Offer (the applied offer's BG title) | T Offer bungalow (Any|B1|B2|B3
+ * — a copy of the offer's Bungalow column), both blank when no offer applied.
+ * S:T are ALWAYS written, so a row the owner cleared (instead of deleting) and
+ * that the next append reuses can't keep a previous guest's offer.
  *
  * Columns O (Status) and R (Nights) are the owner's ARRAYFORMULAs, and P/Q
  * are typed by the owner: they are NEVER written (writing into O or R would
@@ -185,7 +187,6 @@ export async function appendEnquiry(env, row) {
     // Status only — never the body.
     throw new Error(`sheets-append-failed:${res.status}`);
   }
-  if (!row.offerTitle) return;
 
   // Which row was written, e.g. "'Website enquiries'!A7:N7" → 7.
   let rowNo = null;
@@ -201,7 +202,7 @@ export async function appendEnquiry(env, row) {
   try {
     const r2 = await fetch(
       `${base}${encodeURIComponent(`${tab}!S${rowNo}:T${rowNo}`)}?valueInputOption=RAW`,
-      { method: 'PUT', headers, body: JSON.stringify({ values: [[row.offerTitle, row.offerBungalow]] }) },
+      { method: 'PUT', headers, body: JSON.stringify({ values: [[row.offerTitle || '', row.offerBungalow || '']] }) },
     );
     if (!r2.ok) console.error(`sheets.offer-write-failed:${r2.status}`);
   } catch {
