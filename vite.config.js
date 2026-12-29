@@ -87,6 +87,12 @@ const INPUTS = {
 // the plugin's baked-in phone number at hydration time, so the client-side
 // value wins visually — but the head-metadata + no-JS paths only see the
 // build-time value, so KEEP THESE IN SYNC when SITE_CONFIG changes.
+// Tokens filled in the BROWSER, not at build time: each resolves to itself so
+// the i18n plugin's build-time interpolation leaves it intact.
+const RUNTIME_TOKENS = Object.fromEntries(
+  ['amount', 'nights', 'nights_word', 'paid', 'free', 'min', 'min_word', 'name', 'from', 'to', 'price'].map((t) => [t, `{${t}}`]),
+);
+
 const i18nContext = {
   en: {
     phone: '+359 899 873 990',
@@ -106,24 +112,20 @@ const i18nContext = {
     license: 'Ц2-0ТИ-В2Т-С0',
     address_street: 'Arapya',
     address_country: 'Bulgaria',
-    // Runtime-interpolated tokens: the offers nights-deal template
-    // (home.offers.nights_deal) carries {min}/{free}, which offers.js /
-    // offer-modal.js fill from offer.minimumToBook / offer.freeNights at
-    // runtime. The i18n plugin interpolates EVERY {token} at build time and
-    // hard-fails on an unknown one, so we resolve these to the literal token
-    // string — the plugin substitutes `{min}` → `{min}` (global replace does
-    // not re-scan inserted text), leaving the runtime token intact in the
-    // baked data-nights-deal-label attribute. Keep in both locales.
-    // pct/amount are the same for the Type-1 discount templates
-    // (discount_pct/{pct}, discount_per_day/{amount}, discount_total/{amount}).
+    // Runtime-interpolated tokens (RUNTIME_TOKENS above): the offer and
+    // enquiry templates carry placeholders the browser fills. The i18n plugin
+    // interpolates EVERY {token} at build time and hard-fails on an unknown
+    // one, so these resolve to the literal token string — the plugin
+    // substitutes `{min}` → `{min}` (global replace does not re-scan inserted
+    // text), leaving the runtime token intact in the baked data-* attribute.
+    // The offer card / modal / enquiry-note templates (home.offers.*,
+    // enquiries.form.offer_*) use {amount} {nights} {paid} {free} {min}
+    // {name} {from} {to} {nights_word} {min_word}, filled by offers.js /
+    // offer-modal.js / enquiry.js.
     // price is the home room-card "From €{price} / night" template
     // (home.rooms.price_from_tmpl), filled by offers.js from the Worker's
     // fromPrice (min seasonal rate) at runtime — same self-referential no-op.
-    min: '{min}',
-    free: '{free}',
-    pct: '{pct}',
-    amount: '{amount}',
-    price: '{price}',
+    ...RUNTIME_TOKENS,
   },
   bg: {
     phone: '+359 899 873 990',
@@ -141,15 +143,9 @@ const i18nContext = {
     license: 'Ц2-0ТИ-В2Т-С0',
     address_street: 'Arapya',
     address_country: 'Bulgaria',
-    // See EN note above — {min}/{free} in home.offers.nights_deal are
-    // runtime tokens; resolve them to the literal token so the plugin
-    // leaves them intact for the client-side interpolation. {price} is the
-    // room-card "From €{price} / night" template, same treatment.
-    min: '{min}',
-    free: '{free}',
-    pct: '{pct}',
-    amount: '{amount}',
-    price: '{price}',
+    // See EN note above — runtime tokens resolve to themselves so the
+    // plugin leaves them intact for the client-side interpolation.
+    ...RUNTIME_TOKENS,
   },
 };
 

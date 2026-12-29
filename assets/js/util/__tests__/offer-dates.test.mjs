@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatOfferDates, offerPrefillDates } from '../offer-dates.js';
+import { formatOfferDates } from '../offer-dates.js';
 
 // ── Environment guards ────────────────────────────────────────────────────
 // If the runner's ICU build lacks Bulgarian month names, the BG format tests
@@ -32,8 +32,6 @@ function offer(overrides = {}) {
   return {
     startDate: null,
     endDate: null,
-    startRaw: null,
-    endRaw: null,
     ...overrides,
   };
 }
@@ -66,7 +64,7 @@ test('formatOfferDates: unknown locale falls back to EN formatting', () => {
 // ── formatOfferDates: one ISO present (bare single date, no prefix) ────────
 
 test('formatOfferDates: only startDate ISO → bare single date, no separator/prefix', () => {
-  const out = formatOfferDates(offer({ startDate: '2026-07-01', startRaw: null, endRaw: null }), 'en');
+  const out = formatOfferDates(offer({ startDate: '2026-07-01', endDate: null }), 'en');
   assert.equal(out, `1 ${enJulProbe} 2026`);
   assert.ok(!out.includes('–'));
 });
@@ -77,46 +75,23 @@ test('formatOfferDates: only endDate ISO → bare single date, no separator/pref
   assert.ok(!out.includes('–'));
 });
 
-test('formatOfferDates: one ISO wins even when a raw string is also present', () => {
-  const out = formatOfferDates(offer({ startDate: '2026-07-01', startRaw: 'The whole July' }), 'en');
-  assert.equal(out, `1 ${enJulProbe} 2026`);
-});
 
 // ── formatOfferDates: neither ISO → verbatim raw ───────────────────────────
 
-test('formatOfferDates: neither ISO, startRaw present → returns startRaw verbatim', () => {
-  assert.equal(formatOfferDates(offer({ startRaw: 'The whole July' }), 'en'), 'The whole July');
-});
 
-test('formatOfferDates: neither ISO, both raw present → returns startRaw (first non-empty)', () => {
-  assert.equal(
-    formatOfferDates(offer({ startRaw: 'Whole summer', endRaw: 'end of Aug' }), 'en'),
-    'Whole summer',
-  );
-});
 
-test('formatOfferDates: neither ISO, only endRaw present → returns endRaw', () => {
-  assert.equal(formatOfferDates(offer({ endRaw: 'until further notice' }), 'en'), 'until further notice');
-});
 
-test('formatOfferDates: neither ISO, startRaw blank/whitespace → falls through to endRaw', () => {
-  assert.equal(formatOfferDates(offer({ startRaw: '   ', endRaw: 'August' }), 'en'), 'August');
-});
 
-test('formatOfferDates: raw string is trimmed', () => {
-  assert.equal(formatOfferDates(offer({ startRaw: '  The whole July  ' }), 'en'), 'The whole July');
-});
 
 // ── formatOfferDates: nothing usable → "" ──────────────────────────────────
 
 test('formatOfferDates: nothing usable → ""', () => {
   assert.equal(formatOfferDates(offer(), 'en'), '');
-  assert.equal(formatOfferDates(offer({ startRaw: '', endRaw: '' }), 'en'), '');
+  assert.equal(formatOfferDates(offer({ startDate: null, endDate: null }), 'en'), '');
 });
 
-test('formatOfferDates: invalid ISO (Feb 30) falls back to raw, else ""', () => {
+test('formatOfferDates: invalid ISO (Feb 30) → ""', () => {
   assert.equal(formatOfferDates(offer({ startDate: '2027-02-30' }), 'en'), '');
-  assert.equal(formatOfferDates(offer({ startDate: '2027-02-30', startRaw: 'late Feb' }), 'en'), 'late Feb');
 });
 
 // ── formatOfferDates: defensive (null/undefined/non-object) → "" ───────────
@@ -130,40 +105,9 @@ test('formatOfferDates: null / undefined / non-object offer → "" (no throw)', 
 
 // ── offerPrefillDates ──────────────────────────────────────────────────────
 
-test('offerPrefillDates: both ISO → {checkin, checkout}', () => {
-  assert.deepEqual(
-    offerPrefillDates(offer({ startDate: '2026-07-01', endDate: '2026-07-15' })),
-    { checkin: '2026-07-01', checkout: '2026-07-15' },
-  );
-});
 
-test('offerPrefillDates: start-only ISO → {checkin}', () => {
-  assert.deepEqual(offerPrefillDates(offer({ startDate: '2026-07-01' })), { checkin: '2026-07-01' });
-});
 
-test('offerPrefillDates: end-only ISO → {checkout}', () => {
-  assert.deepEqual(offerPrefillDates(offer({ endDate: '2026-07-15' })), { checkout: '2026-07-15' });
-});
 
-test('offerPrefillDates: free-text / no ISO → {}', () => {
-  assert.deepEqual(offerPrefillDates(offer({ startRaw: 'The whole July' })), {});
-  assert.deepEqual(offerPrefillDates(offer()), {});
-});
 
-test('offerPrefillDates: invalid ISO (Feb 30) side omitted', () => {
-  assert.deepEqual(offerPrefillDates(offer({ startDate: '2027-02-30', endDate: '2026-07-15' })), { checkout: '2026-07-15' });
-});
 
-test('offerPrefillDates: does NOT enforce checkout > checkin (forwards both valid sides)', () => {
-  assert.deepEqual(
-    offerPrefillDates(offer({ startDate: '2026-07-15', endDate: '2026-07-01' })),
-    { checkin: '2026-07-15', checkout: '2026-07-01' },
-  );
-});
 
-test('offerPrefillDates: null / undefined / non-object offer → {} (no throw)', () => {
-  assert.deepEqual(offerPrefillDates(null), {});
-  assert.deepEqual(offerPrefillDates(undefined), {});
-  assert.deepEqual(offerPrefillDates('a string'), {});
-  assert.deepEqual(offerPrefillDates(42), {});
-});

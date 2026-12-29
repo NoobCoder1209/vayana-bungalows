@@ -252,6 +252,19 @@
                  Worker, which sanitises it to a bare number written to Column L
                  of the Enquires sheet. -->
             <input type="hidden" name="price" value="" data-enquiry-price>
+            <!-- Hidden offer-bungalow field — a fixed-dates offer's "Take the offer"
+                 link carries ?offerBungalow=Any|B1|B2|B3 (a copy of the offer's
+                 Bungalow column). Sent with the enquiry; recorded once the
+                 Enquiries tab moves to the 2027 sheet. -->
+            <input type="hidden" name="offer_bungalow" value="" data-enquiry-offer-bungalow>
+            <!-- Offer note — shown only when the enquiry comes from a
+                 fixed-dates offer: the dates are locked and this line says
+                 which bungalow the offer is for. Filled by enquiry.js from
+                 the localized templates baked onto it. -->
+            <p class="enquiry-form__offer-note enquiry-form__field--full" data-enquiry-offer-note hidden
+               data-i18n-attr="data-any-tmpl:enquiries.form.offer_any; data-bungalow-tmpl:enquiries.form.offer_bungalow;
+                               data-name-b1:home.rooms.card1_title; data-name-b2:home.rooms.card2_title;
+                               data-name-b3:home.rooms.card3_title"></p>
             <!-- 1. Full name — full-row width (extended per spec).
                  Visible <label> hidden via .sr-only so screen readers
                  still announce the field; sighted users see the

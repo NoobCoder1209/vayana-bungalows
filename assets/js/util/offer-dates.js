@@ -1,22 +1,6 @@
-// Format + prefill helpers for the two-column Offers `Dates` schema.
-//
-// Task 1 split the single `Dates` cell into two machine + two raw fields on the
-// offer object:
-//   - offer.startDate / offer.endDate : ISO "YYYY-MM-DD" when the sheet cell is
-//     a real calendar date, else null (the machine-readable contract that lets
-//     "Take the offer" prefill the enquiry date pickers).
-//   - offer.startRaw / offer.endRaw   : the raw cell string, kept for verbatim
-//     display of free text ("The whole July"), else null.
-//
-// Two consumers (Task 3):
-//   - offerPrefillDates → the ?checkin/?checkout link params (offer-modal.js)
-//   - formatOfferDates  → the pretty display on the card / modal / ?offer= prose
-//
-// SOFT contract: only real calendar ISO dates are formatted/prefilled. When
-// neither side is a real ISO date, formatOfferDates falls back to the first
-// non-empty raw string (verbatim) so freehand cells keep rendering as-is;
-// offerPrefillDates simply omits any side that is not a real ISO date. A
-// missing/null/non-object offer fails safe ("" and {}). Never throws.
+// Date display for the offer cards / modal: an offer's startDate / endDate are
+// ISO "YYYY-MM-DD" (endDate = the check-out day, shown as the departure date).
+// Only real calendar dates are formatted; anything else → "". Never throws.
 // Dependency-free (Intl is built-in).
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -53,6 +37,11 @@ const INTL_LOCALE = { en: 'en-GB', bg: 'bg-BG' };
 const MONTH_WIDTH = { bg: 'long' };
 
 // Format one UTC ISO date as "15 Jun 2027" (EN) / "15 юни 2027" (BG, no era).
+// One date, localized ("30 Apr 2027" / "30 април 2027"); '' if not a real date.
+export function formatOfferDate(iso, locale) {
+  return formatOne(iso, locale);
+}
+
 function formatOne(iso, locale) {
   const dt = toRealDate(iso);
   if (!dt) return '';
@@ -73,23 +62,12 @@ function formatOne(iso, locale) {
 }
 
 // First non-empty trimmed string among the candidates, else ''.
-function firstNonEmptyRaw(...candidates) {
-  for (const c of candidates) {
-    if (typeof c === 'string') {
-      const t = c.trim();
-      if (t) return t;
-    }
-  }
-  return '';
-}
-
 /**
  * Localized display string for an offer's dates.
  *   both ISO valid  → "1 Jul 2026 – 15 Jul 2026" (EN en-dash) /
  *                      "1 юли 2026 - 15 юли 2026" (BG plain hyphen, no "г.")
  *   one ISO valid   → that single date bare (no separator, no "from"/"until")
- *   neither ISO     → the first non-empty of startRaw/endRaw (trimmed) verbatim
- *   nothing usable  → "" (empty string)
+ *   neither ISO     → "" (empty string)
  * A missing/null/non-object offer returns "". Never throws.
  */
 export function formatOfferDates(offer, locale) {
@@ -102,21 +80,5 @@ export function formatOfferDates(offer, locale) {
   }
   if (start) return formatOne(offer.startDate, locale);
   if (end) return formatOne(offer.endDate, locale);
-  return firstNonEmptyRaw(offer.startRaw, offer.endRaw);
-}
-
-/**
- * Enquiry-prefill params for "Take the offer". Emits only sides that are real
- * ISO dates: `checkin` from startDate, `checkout` from endDate. Free text or a
- * missing side is omitted; may return an empty {}. Order (checkout>checkin),
- * not-past and in-season checks are left to the downstream enquiry.js reader —
- * this util just forwards the valid ISO sides. A missing/null/non-object offer
- * returns {}. Never throws.
- */
-export function offerPrefillDates(offer) {
-  const out = {};
-  if (!offer || typeof offer !== 'object') return out;
-  if (toRealDate(offer.startDate)) out.checkin = offer.startDate;
-  if (toRealDate(offer.endDate)) out.checkout = offer.endDate;
-  return out;
+  return '';
 }

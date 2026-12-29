@@ -153,12 +153,15 @@ test('validateBody: price with surrounding whitespace is trimmed → digits', ()
   assert.equal(r.cleaned.price, '600');
 });
 
-test('validateBody: decimal price degrades to "" (honest blank, not an inflated integer)', () => {
-  // "400.50" must NOT become "40050" — a separator means we can't trust the
-  // magnitude, so we record blank rather than a 100× wrong number.
-  const r = validateBody(baseBody({ price: '400.50' }));
-  assert.equal(r.ok, true, 'a bad price must not fail the submission');
-  assert.equal(r.cleaned.price, '');
+test('validateBody: a price with cents is kept ("472.50", "472.5"); never inflated', () => {
+  assert.equal(validateBody(baseBody({ price: '472.50' })).cleaned.price, '472.50');
+  assert.equal(validateBody(baseBody({ price: '472.5' })).cleaned.price, '472.5');
+  // Anything that could hide the magnitude degrades to an honest blank.
+  for (const bad of ['400,50', '400.505', '1.250.00', '.50', '400.']) {
+    const r = validateBody(baseBody({ price: bad }));
+    assert.equal(r.ok, true, 'a bad price must not fail the submission');
+    assert.equal(r.cleaned.price, '', bad);
+  }
 });
 
 test('validateBody: thousands-separated price degrades to ""', () => {

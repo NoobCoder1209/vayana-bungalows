@@ -22,8 +22,8 @@
 import { verifyTurnstile } from './turnstile.js';
 import { validateBody } from './validation.js';
 import { appendEnquiry } from './sheets.js';
-import { toPublicOffer, getCachedSheetData, minBandRate } from './offers.js';
-import { computeOfferPrice, standardPrice } from './pricing.js';
+import { getCachedSheetData, minBandRate } from './offers.js';
+import { bestPrice } from './pricing.js';
 import { checkRateLimit } from './rate-limit.js';
 import {
   jsonResponse,
@@ -75,17 +75,14 @@ export default {
         return jsonResponse({ ok: false, error: 'method' }, 405, request, env);
       }
       try {
-        // One cached read gives BOTH offers and the seasonal rate bands. The
-        // bands feed the home room cards' "From €X / night" (their minimum),
-        // exposed here as `fromPrice`; the tier structure stays hidden via
-        // toPublicOffer. Same 60s cache as /price — no extra Sheets round-trip.
+        // One cached read gives BOTH the offers and the seasonal rate bands.
+        // The bands feed the home room cards' "From €X / night" (their
+        // minimum) as `fromPrice`. Offers are already the PUBLIC shape
+        // (parseWebsiteOffers never carries Note/Kind/Status).
         const { offers, bands } = await getCachedSheetData(env);
-        // Project to the PUBLIC shape before sending — hides the tier name and
-        // the High/Mid/Low structure; exposes only a generic per-night `price`.
-        const publicOffers = offers.map(toPublicOffer);
         const fromPrice = minBandRate(bands); // whole euro, or null if no bands
         return jsonCacheableResponse(
-          { ok: true, offers: publicOffers, fromPrice },
+          { ok: true, offers, fromPrice },
           200,
           request,
           env,
@@ -98,12 +95,12 @@ export default {
       }
     }
 
-    // Price route — POST /price only. Computes the discounted TOTAL for a
-    // guest's selected dates server-side and returns ONLY the number, so the
-    // tier rates + discount params never reach the browser. Read-only like
-    // /offers (no captcha/IP/rate-limit gate — those are submit concerns; a
-    // pricing lookup must not consume the enquiry rate budget). Placed before
-    // the /submit path gate so it isn't swallowed by the 404.
+    // Price route — POST /price only. Computes the TOTAL for a guest's
+    // selected dates (and bungalow) server-side: the first offer in sheet order
+    // that applies, else the regular price (pricing.bestPrice). Read-only like
+    // /offers (no captcha/IP/rate-limit gate — a pricing lookup must not consume
+    // the enquiry rate budget). Placed before the /submit path gate so it isn't
+    // swallowed by the 404.
     if (pathname === '/price') {
       if (request.method !== 'POST') {
         return jsonResponse({ ok: false, error: 'method' }, 405, request, env);
@@ -128,80 +125,36 @@ export default {
       if (!ISO.test(checkin) || !ISO.test(checkout) || !(checkin < checkout)) {
         return jsonResponse({ ok: false, error: 'bad-dates' }, 400, request, env);
       }
+      // Bungalow: the calendars send '1'|'2'|'3'; 'B1'..'B3' is accepted too.
+      // Anything else (or none) → null, which matches only 'Any' offers.
+      const b = String(body.bungalow ?? '').trim().toUpperCase();
+      const bungalow = /^[123]$/.test(b) ? `B${b}` : (/^B[123]$/.test(b) ? b : null);
       let offers;
       let bands;
       try {
-        // Both come from the same 60s cache entry via ONE getCachedData call
-        // (offers + prices sheets read once, in parallel) — reading them
-        // separately would double-read on a cold/not-cached state.
+        // Both from the same 60s cache entry (one parallel read of the sheet).
         ({ offers, bands } = await getCachedSheetData(env));
       } catch {
         console.error('price.sheet-fetch failed');
         return jsonResponse({ ok: false, error: 'price-unavailable' }, 502, request, env);
       }
-      // Find the first offer that APPLIES to this selection (order = sheet order).
-      // Offers are date-window promotions; bungalow is accepted but not used to
-      // match today (availability already gates which dates are selectable).
-      //
-      // computeOfferPrice now prices out-of-window nights at the seasonal rate.
-      // When a straddle's outside night has no seasonal band it returns
-      // { applied:false, total:null } — so such an offer is skipped by the
-      // `applied` check and we try the next offer (an EARLIER offer that straddles
-      // into an uncovered night no longer blocks a LATER applicable one). If no
-      // offer produces a priced result we fall through to the no-offer branch,
-      // which runs standardPrice over the WHOLE stay. That fall-through is safe
-      // (never a misprice): an offer only returns null because one of its outside
-      // nights is uncovered, and that same night is part of the whole stay, so
-      // whole-stay standardPrice returns null too → the total===null 400 below.
-      // The `total !== null` half of the guard is redundant given that contract
-      // (null total ⇒ applied already false) but kept as belt-and-suspenders.
-      let total = null;
-      let applied = false;
-      for (const offer of offers) {
-        const r = computeOfferPrice(offer, checkin, checkout, bands);
-        if (r.applied && r.total !== null) {
-          total = r.total;
-          applied = true;
-          break;
-        }
+      // An EMPTY rate table is a transient bad read / misconfiguration, not bad
+      // user dates: 502 (retryable; the empty read is never cached) instead of
+      // a 400 that would silently blank the enquiry's price.
+      if (bands.length === 0) {
+        console.error('price.no-rate-bands');
+        return jsonResponse({ ok: false, error: 'price-unavailable' }, 502, request, env);
       }
-      if (!applied) {
-        // No offer applies → standard rate from the seasonal bands.
-        //
-        // An EMPTY bands array here is not "bad user dates" — it means the
-        // rate table read yielded no usable rows (a transient bad/partial
-        // Sheets read that still parsed structurally, or a misconfigured
-        // table). Pricing every no-offer stay off an empty table would 400
-        // (`bad-dates`) and silently blank the enquiry's price/Column L, and
-        // — because the empty read is cached for 60s — stick for a full
-        // minute. Treat it as a retryable server error (502) instead, so the
-        // client can retry and we never record a price-less enquiry from a
-        // rate-table hiccup. A genuinely-uncovered night with bands PRESENT
-        // still falls through to the 400 below (real bad input).
-        if (bands.length === 0) {
-          console.error('price.no-rate-bands');
-          return jsonResponse({ ok: false, error: 'price-unavailable' }, 502, request, env);
-        }
-        // standardPrice() charges each night at its seasonal band rate. A
-        // night outside every (present) band → null → the total===null 400
-        // below (we never guess a price).
-        const std = standardPrice(checkin, checkout, bands);
-        total = std === null ? null : std.total;
-      }
-      if (total === null) {
-        // null when no offer applied AND standardPrice couldn't price the stay:
-        // either an impossible date (e.g. 2026-02-30, rejected by the round-trip
-        // guard) or a night that falls outside every seasonal rate band. Either
-        // way we refuse to guess a price → treat as bad input.
+      const r = bestPrice(offers, checkin, checkout, bands, bungalow);
+      if (r === null) {
+        // An impossible date (e.g. 2027-02-30) or a night outside every
+        // seasonal band — we never guess a price.
         return jsonResponse({ ok: false, error: 'bad-dates' }, 400, request, env);
       }
-      // Round the total to a WHOLE euro before returning. A per-day / total
-      // discount can produce a fractional total (e.g. €437.50), which the pill
-      // would display but the enquiry price field + Worker validation reject
-      // (integer-only), silently dropping the price. Rounding here keeps the
-      // displayed price and the recorded ?price identical and always integer.
-      total = Math.round(total);
-      return jsonResponse({ ok: true, total, applied }, 200, request, env);
+      // Total in euros with cents (e.g. 472.5). `offer` names the applied
+      // offer so the page can say which deal the price includes.
+      const offer = r.applied ? { titleBg: r.offer.titleBg, titleEn: r.offer.titleEn } : null;
+      return jsonResponse({ ok: true, total: r.total, applied: r.applied, offer }, 200, request, env);
     }
 
     // 2. Path gate — Worker has exactly one route. Refuse everything else

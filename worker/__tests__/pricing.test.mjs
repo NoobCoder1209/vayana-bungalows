@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { nightsInWindow, computeOfferPrice, standardPrice } from '../src/pricing.js';
+import { standardPrice, offerApplies, priceWithOffer, bestPrice } from '../src/pricing.js';
 
 // ── standardPrice: seasonal per-night band pricing ─────────────────────────
 // Bands use month/day (year-agnostic); End is INCLUSIVE (the last night charged).
@@ -12,14 +12,6 @@ const BANDS = [
   { startISO: '2026-05-01', endISO: '2026-05-31', rate: 75 },
   { startISO: '2026-06-01', endISO: '2026-06-14', rate: 90 },
   { startISO: '2026-06-15', endISO: '2026-06-30', rate: 110 },
-];
-
-// September bands used by the offer-straddle tests: Sep 7–30 = €80 (matches the
-// live rate table's late-Sep band). computeOfferPrice prices any night OUTSIDE
-// an offer window at these seasonal rates.
-const SEP_BANDS = [
-  { startISO: '2026-09-01', endISO: '2026-09-06', rate: 100 },
-  { startISO: '2026-09-07', endISO: '2026-09-30', rate: 80 },
 ];
 
 test('standardPrice: 28 Apr → 3 May (owner example) = 5 nights × €75 = €375', () => {
@@ -73,341 +65,132 @@ test('standardPrice: impossible date (Feb 30) is rejected → null', () => {
   assert.equal(standardPrice('2026-02-30', '2026-03-02', BANDS), null);
 });
 
-// ── nightsInWindow ────────────────────────────────────────────────────────
-// Nights are the dates slept: checkin..checkout-1. A booked night N is
-// "in-window" when winStart <= N < winEnd (End = checkout day, exclusive).
+// ── Website offers (2027 sheet) ───────────────────────────────────────────
+// The owner's 2027 Prices & Targets table (End inclusive).
+const P27 = [
+  { startISO: '2027-04-01', endISO: '2027-04-30', rate: 75 },
+  { startISO: '2027-05-01', endISO: '2027-05-31', rate: 75 },
+  { startISO: '2027-06-01', endISO: '2027-06-18', rate: 90 },
+  { startISO: '2027-06-19', endISO: '2027-06-30', rate: 120 },
+  { startISO: '2027-07-01', endISO: '2027-07-02', rate: 120 },
+  { startISO: '2027-07-03', endISO: '2027-07-31', rate: 145 },
+  { startISO: '2027-08-01', endISO: '2027-08-20', rate: 145 },
+  { startISO: '2027-08-21', endISO: '2027-08-31', rate: 120 },
+  { startISO: '2027-09-01', endISO: '2027-09-06', rate: 110 },
+  { startISO: '2027-09-07', endISO: '2027-09-30', rate: 80 },
+];
 
-test('nightsInWindow: booking entirely inside the window', () => {
-  // window 2026-09-01..2026-09-10 (nights 1..9). Book 2..7 (nights 2,3,4,5,6) = 5.
-  const r = nightsInWindow('2026-09-02', '2026-09-07', '2026-09-01', '2026-09-10');
-  assert.deepEqual(r, { inWindow: 5, outside: 0 });
+// Internal offer shape: window [startDate, endDate) (endDate = check-out day).
+const offer = (over = {}) => ({
+  bungalow: 'Any', startDate: '2027-05-01', endDate: '2027-06-01',
+  fixedDates: false, minNights: 7, deal: 'Free nights', amount: 2, ...over,
+});
+const total = (o, ci, co, bands = P27) => priceWithOffer(o, ci, co, bands)?.total ?? null;
+
+// md section 6 worked examples.
+test('md 1: May, any dates, Min 7, Free nights 2 (5+2): 7 May nights = 375 (525 regular)', () => {
+  const o = offer();
+  assert.equal(standardPrice('2027-05-03', '2027-05-10', P27).total, 525);
+  assert.ok(offerApplies(o, '2027-05-03', '2027-05-10', 'B1'));
+  assert.equal(total(o, '2027-05-03', '2027-05-10'), 375);
 });
 
-test('nightsInWindow: booking fully outside the window', () => {
-  const r = nightsInWindow('2026-10-01', '2026-10-05', '2026-09-01', '2026-09-10');
-  assert.deepEqual(r, { inWindow: 0, outside: 4 });
+test('md 2: 15–22 Jun, Min 7, Free nights 3: the three €90 nights are free = 450', () => {
+  const o = offer({ startDate: '2027-06-15', endDate: '2027-06-22', amount: 3 });
+  assert.equal(total(o, '2027-06-15', '2027-06-22'), 450);
 });
 
-test('nightsInWindow: booking straddling the window end (extra nights after)', () => {
-  // window 09-01..09-10 (nights 1..9). Book 09-08..09-12 → nights 8,9,10,11.
-  // in-window: 8,9 = 2; outside: 10,11 = 2.
-  const r = nightsInWindow('2026-09-08', '2026-09-12', '2026-09-01', '2026-09-10');
-  assert.deepEqual(r, { inWindow: 2, outside: 2 });
+test('md 3: fixed 1–6 Jul, B2, 30% off: 675 regular → 472.50 (cents kept)', () => {
+  const o = offer({ startDate: '2027-07-01', endDate: '2027-07-06', fixedDates: true, minNights: null,
+    deal: '% off', amount: 30, bungalow: 'B2' });
+  assert.ok(offerApplies(o, '2027-07-01', '2027-07-06', 'B2'));
+  assert.equal(total(o, '2027-07-01', '2027-07-06'), 472.5);
 });
 
-test('nightsInWindow: booking straddling the window start (extra nights before)', () => {
-  // Book 08-30..09-03 → nights 08-30,08-31,09-01,09-02. in-window: 09-01,09-02 = 2; outside 2.
-  const r = nightsInWindow('2026-08-30', '2026-09-03', '2026-09-01', '2026-09-10');
-  assert.deepEqual(r, { inWindow: 2, outside: 2 });
+test('md 4: Sep, Min 4, €15 off per night: 4 nights from 7 Sep = 260', () => {
+  const o = offer({ startDate: '2027-09-01', endDate: '2027-10-01', minNights: 4, deal: '€ off per night', amount: 15 });
+  assert.equal(total(o, '2027-09-07', '2027-09-11'), 260);
 });
 
-test('nightsInWindow: booking covers the whole window plus both sides', () => {
-  // window nights 1..9 = 9. Book 08-30..09-12 → nights 08-30,08-31, 01..11.
-  // in-window 01..09 = 9; outside 08-30,08-31,10,11 = 4.
-  const r = nightsInWindow('2026-08-30', '2026-09-12', '2026-09-01', '2026-09-10');
-  assert.deepEqual(r, { inWindow: 9, outside: 4 });
+test('md 5: window 25–31 May, Min 3, 20% off, stay 28 May–4 Jun: offer nights 28–30 May only = 525', () => {
+  const o = offer({ startDate: '2027-05-25', endDate: '2027-05-31', minNights: 3, deal: '% off', amount: 20 });
+  assert.ok(offerApplies(o, '2027-05-28', '2027-06-04', 'B1'));
+  assert.equal(total(o, '2027-05-28', '2027-06-04'), 525);
 });
 
-// ── computeOfferPrice: Type 2 (pay X, get Y free) ─────────────────────────
-
-const t2 = (over = {}) => ({
-  type: 'Type 2', rate: 100, minimumToBook: 9, paidNights: 6, freeNights: 3,
-  startDate: '2026-09-01', endDate: '2026-09-10', // 9-night window
-  ...over,
+// The owner-confirmed examples (5+2, 18 May – 19 Jun).
+const lateMay = offer({ startDate: '2027-05-18', endDate: '2027-06-19' });
+test('5+2: 20–27 May = 375', () => {
+  assert.equal(total(lateMay, '2027-05-20', '2027-05-27'), 375);
+});
+test('5+2: 13–20 Jun has only 6 offer nights → offer does NOT apply (Min counts offer nights)', () => {
+  assert.equal(offerApplies(lateMay, '2027-06-13', '2027-06-20', 'B1'), false);
+  assert.deepEqual(bestPrice([lateMay], '2027-06-13', '2027-06-20', P27, 'B1'), { total: 660, applied: false, offer: null });
+});
+test('5+2: 12–22 Jun = 7 offer nights at 90 + 3 regular at 120, two €90 nights free = 810', () => {
+  assert.equal(total(lateMay, '2027-06-12', '2027-06-22'), 810);
+});
+test('free nights are the cheapest offer nights: 3–10 Sep on a Sep 5+2 = 680 − 2×80 = 520', () => {
+  const o = offer({ startDate: '2027-09-01', endDate: '2027-10-01' });
+  assert.equal(total(o, '2027-09-03', '2027-09-10'), 520);
+});
+test('free nights are given once per stay: 14 May nights on 5+2 → 2 free, not 4', () => {
+  assert.equal(total(offer(), '2027-05-01', '2027-05-15'), 14 * 75 - 2 * 75);
 });
 
-test('Type 2: exact window booking → (W - free) * rate', () => {
-  // Book all 9 window nights (09-01..09-10). W=9, X=0. (9-3)*100 = 600.
-  const r = computeOfferPrice(t2(), '2026-09-01', '2026-09-10');
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 600);
+test('€ off the stay: taken once; never below €0 (outside nights still charged)', () => {
+  const o = offer({ startDate: '2027-08-21', endDate: '2027-09-01', minNights: 5, deal: '€ off the stay', amount: 50 });
+  assert.equal(total(o, '2027-08-21', '2027-08-26'), 600 - 50);
+  const huge = offer({ startDate: '2027-05-25', endDate: '2027-05-31', minNights: 1, deal: '€ off the stay', amount: 1000 });
+  // Offer night 30 May floors at 0; 31 May (75) and 1 Jun (90) are outside the window.
+  assert.equal(total(huge, '2027-05-30', '2027-06-02'), 0 + 75 + 90, 'offer part floors at 0');
 });
 
-test('Type 2: window + extra nights outside → discount on window, extras at SEASONAL rate', () => {
-  // Book 09-01..09-12 → W=9, X=2 (10,11 Sep). In-window (9-3)*100 = 600.
-  // Outside 10,11 Sep at the seasonal €80 band = 160. Total = 760
-  // (was 800 under the old X*offerRate bug — the extras are seasonal now).
-  const r = computeOfferPrice(t2(), '2026-09-01', '2026-09-12', SEP_BANDS);
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 760);
+test('€ off per night: each offer night floors at €0', () => {
+  const o = offer({ minNights: 1, deal: '€ off per night', amount: 100 });
+  assert.equal(total(o, '2027-05-30', '2027-06-02'), 0 + 0 + 90);
 });
 
-test('Type 2: below minimum in-window → NOT applied, plain nights * rate', () => {
-  // Book 09-01..09-06 → W=5 < minToBook 9. Plain: 5 nights * 100 = 500, applied:false.
-  const r = computeOfferPrice(t2(), '2026-09-01', '2026-09-06');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 500);
+test('% off keeps clean cents (33% off 7 × 75 = 351.75)', () => {
+  const o = offer({ deal: '% off', amount: 33 });
+  assert.equal(total(o, '2027-05-03', '2027-05-10'), 351.75);
 });
 
-test('Type 2: minToBook < window span, only N in-window needed', () => {
-  // Broad window 09-01..09-30 (29 nights), minToBook 5, free 2, paid 3.
-  // Book 09-10..09-18 → 8 in-window nights (>=5 → applies). ALL 8 discounted.
-  // (8 - 2) * 100 = 600.
-  const r = computeOfferPrice(
-    t2({ minimumToBook: 5, paidNights: 3, freeNights: 2, endDate: '2026-09-30' }),
-    '2026-09-10', '2026-09-18',
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 600);
+test('fixed dates apply ONLY to the exact stay (not longer, not shorter)', () => {
+  const o = offer({ startDate: '2027-04-30', endDate: '2027-05-04', fixedDates: true, minNights: null,
+    deal: '€ off per night', amount: 20 });
+  assert.ok(offerApplies(o, '2027-04-30', '2027-05-04', 'B3'));
+  assert.equal(total(o, '2027-04-30', '2027-05-04'), 220);
+  assert.equal(offerApplies(o, '2027-04-29', '2027-05-05', 'B3'), false, 'extra nights → no deal');
+  assert.equal(offerApplies(o, '2027-05-01', '2027-05-04', 'B3'), false, 'shorter → no deal');
 });
 
-// ── computeOfferPrice: Type 1 % ───────────────────────────────────────────
-
-const t1pct = (over = {}) => ({
-  type: 'Type 1', rate: 100, minimumToBook: 5, discountPct: 20,
-  startDate: '2026-09-01', endDate: '2026-09-30',
-  ...over,
+test('bungalow: a B2 offer applies only to B2; Any applies to every bungalow and to none given', () => {
+  const b2 = offer({ bungalow: 'B2' });
+  assert.ok(offerApplies(b2, '2027-05-03', '2027-05-10', 'B2'));
+  assert.equal(offerApplies(b2, '2027-05-03', '2027-05-10', 'B1'), false);
+  assert.equal(offerApplies(b2, '2027-05-03', '2027-05-10', null), false);
+  assert.ok(offerApplies(offer(), '2027-05-03', '2027-05-10', null));
 });
 
-test('Type 1 %: 20% off all in-window nights', () => {
-  // Book 09-01..09-13 → 12 in-window nights, X=0. 12*100*0.8 = 960.
-  const r = computeOfferPrice(t1pct(), '2026-09-01', '2026-09-13');
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 960);
+test('bestPrice: the higher row wins even if a later row is cheaper; offers never combine', () => {
+  const fivePlusTwo = offer({ startDate: '2027-09-15', endDate: '2027-10-01' });
+  const pct25 = offer({ startDate: '2027-09-15', endDate: '2027-10-01', minNights: 4, deal: '% off', amount: 25 });
+  // 10 nights 16–26 Sep at 80: 5+2 → 640, 25% → 600. The higher row (5+2) wins.
+  const r = bestPrice([fivePlusTwo, pct25], '2027-09-16', '2027-09-26', P27, 'B1');
+  assert.deepEqual(r, { total: 640, applied: true, offer: fivePlusTwo });
+  // 5 nights: 5+2 needs 7 → skipped, 25% applies.
+  assert.equal(bestPrice([fivePlusTwo, pct25], '2027-09-16', '2027-09-21', P27, 'B1').total, 300);
 });
 
-test('Type 1 %: below minimum → plain price', () => {
-  // Book 09-01..09-04 → 3 in-window < 5. plain 3*100 = 300.
-  const r = computeOfferPrice(t1pct(), '2026-09-01', '2026-09-04');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 300);
+test('bestPrice: no offer fits → regular price; an unpriceable night → null (never guessed)', () => {
+  assert.deepEqual(bestPrice([], '2027-07-01', '2027-07-03', P27, 'B1'), { total: 240, applied: false, offer: null });
+  assert.equal(bestPrice([offer()], '2027-10-01', '2027-10-03', P27, 'B1'), null);
 });
 
-// ── computeOfferPrice: Type 1 per-day ─────────────────────────────────────
-
-test('Type 1 per-day: fixed € off each in-window night', () => {
-  // rate 100, discountPerDay 10, window broad, book 5 in-window. 5*(100-10)=450.
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 5, discountPerDay: 10,
-      startDate: '2026-09-01', endDate: '2026-09-30' },
-    '2026-09-01', '2026-09-06',
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 450);
-});
-
-// ── computeOfferPrice: Type 1 total ───────────────────────────────────────
-
-test('Type 1 total: flat € off the in-window portion', () => {
-  // window 1-5 Sept (4 nights), minToBook 4, discountTotal 60. Book 09-01..09-05.
-  // W=4, X=0. (4*100 - 60) = 340.
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 4, discountTotal: 60,
-      startDate: '2026-09-01', endDate: '2026-09-05' },
-    '2026-09-01', '2026-09-05',
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 340);
-});
-
-test('Type 1 total: outside-window nights priced at the SEASONAL rate, not the offer tier', () => {
-  // Window 10–14 Sep (4 nights), offer rate €100, discountTotal 60. Book 10–16 →
-  // W=4, X=2 (14,15 Sep). In-window: (4*100 - 60) = 340. Outside 14,15 Sep at the
-  // seasonal €80 band = 160. Total = 340 + 160 = 500. Discriminating: the offer
-  // rate is €100 but the outside nights cost €80 (seasonal), proving they are NOT
-  // billed at the offer tier (that would give 340 + 200 = 540, the old bug).
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 4, discountTotal: 60,
-      startDate: '2026-09-10', endDate: '2026-09-14' },
-    '2026-09-10', '2026-09-16', SEP_BANDS,
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 500);
-});
-
-test('Type 1 total: no clamp — window discount may exceed cost (trust the sheet)', () => {
-  // window 4 nights * 100 = 400, discountTotal 500 → in-window portion 400-500 = -100.
-  // Book exactly the window, X=0 → total -100 (no clamp, per spec).
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 4, discountTotal: 500,
-      startDate: '2026-09-01', endDate: '2026-09-05' },
-    '2026-09-01', '2026-09-05',
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, -100);
-});
-
-// ── computeOfferPrice: straddling stays — outside nights at the SEASONAL rate ──
-// The owner-reported bug: nights outside the offer window were charged at the
-// offer's own tier rate instead of the seasonal band. These lock the fix.
-
-// Offer 4 (the live Sep offer): window 20–25 Sep, Type 1, Low €20, −€10/day, min 5.
-const offer4 = (over = {}) => ({
-  type: 'Type 1', rate: 20, minimumToBook: 5, discountPerDay: 10,
-  startDate: '2026-09-20', endDate: '2026-09-25',
-  ...over,
-});
-
-test('straddle: 19–25 Sep under Offer 4 = €130 (owner example)', () => {
-  // W=5 in-window (20–24) at (20-10)=€10 → €50. Outside: the 19th at seasonal €80.
-  // 50 + 80 = 130. (Was €70 under the old X*offerRate bug — the 19th billed €20.)
-  const r = computeOfferPrice(offer4(), '2026-09-19', '2026-09-25', SEP_BANDS);
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 130);
-});
-
-test('straddle: pure in-window (20–25 Sep) unchanged = €50', () => {
-  const r = computeOfferPrice(offer4(), '2026-09-20', '2026-09-25', SEP_BANDS);
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 50);
-});
-
-test('straddle: outside nights AFTER the window priced seasonally', () => {
-  // Move the window earlier (12–17), book 12–20 → W=5 (12–16) at €10 = €50;
-  // outside 17,18,19 Sep at seasonal €80 = €240. Total 290.
-  const r = computeOfferPrice(
-    offer4({ startDate: '2026-09-12', endDate: '2026-09-17' }),
-    '2026-09-12', '2026-09-20', SEP_BANDS,
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 290); // 50 + 3*80
-});
-
-test('straddle: outside nights on BOTH sides priced seasonally', () => {
-  // Book 19–26 → in-window 20–24 = 5 nights at €10 = €50; outside 19 (before)
-  // and 25 (after) at seasonal €80 each = €160. Total 210.
-  const r = computeOfferPrice(offer4(), '2026-09-19', '2026-09-26', SEP_BANDS);
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 210); // 50 + 2*80
-});
-
-test('straddle: Type 2 outside nights priced seasonally', () => {
-  // Type 2 window 10–20 Sep, €100, min 4, pay 2 / free 2. Book 15–22 →
-  // W=5 (15–19) → (5-2)*100 = 300; outside 20,21 Sep at seasonal €80 = 160. Total 460.
-  const r = computeOfferPrice(
-    { type: 'Type 2', rate: 100, minimumToBook: 4, paidNights: 2, freeNights: 2,
-      startDate: '2026-09-10', endDate: '2026-09-20' },
-    '2026-09-15', '2026-09-22', SEP_BANDS,
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 460);
-});
-
-test('straddle: Type 1 % outside nights priced seasonally', () => {
-  // 20% off window 10–20 (€100), book 15–22 → W=5 at 100*0.8 = 400; outside
-  // 20,21 Sep at seasonal €80 = 160. Total 560.
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 4, discountPct: 20,
-      startDate: '2026-09-10', endDate: '2026-09-20' },
-    '2026-09-15', '2026-09-22', SEP_BANDS,
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 560);
-});
-
-test('straddle: an outside night with NO seasonal band → null (never guess)', () => {
-  // Book 5–25 Sep. The 5th & 6th fall in the €100 band, fine — but drop that
-  // band so 5,6 Sep are uncovered → outside pricing fails → null.
-  const bandsNoEarlySep = [{ startISO: '2026-09-07', endISO: '2026-09-30', rate: 80 }];
-  const r = computeOfferPrice(offer4(), '2026-09-05', '2026-09-25', bandsNoEarlySep);
-  assert.equal(r.total, null);
-  assert.equal(r.applied, false);
-});
-
-test('straddle: empty bands + a straddling stay → null (outside cannot be priced)', () => {
-  const r = computeOfferPrice(offer4(), '2026-09-19', '2026-09-25', []);
-  assert.equal(r.total, null);
-  assert.equal(r.applied, false);
-});
-
-test('no-straddle: fully in-window stay prices fine even with EMPTY bands', () => {
-  // X=0 → bands never consulted. Regression guard: empty bands must not break
-  // an offer stay that has no outside nights.
-  const r = computeOfferPrice(offer4(), '2026-09-20', '2026-09-25', []);
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 50);
-});
-
-// ── fail-safe / no-throw ──────────────────────────────────────────────────
-
-test('never throws on bad input; returns plain price when it can', () => {
-  // Missing rate → can't price at all → total null, applied false (no throw).
-  const r = computeOfferPrice({ type: 'Type 2', minimumToBook: 5, freeNights: 2,
-    startDate: '2026-09-01', endDate: '2026-09-10' }, '2026-09-01', '2026-09-06');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, null);
-});
-
-test('non-ISO booking dates → null total, no throw', () => {
-  const r = computeOfferPrice(t2(), 'garbage', '2026-09-10');
-  assert.equal(r.total, null);
-  assert.equal(r.applied, false);
-});
-
-// ── Type 1 % — whole-number guard + float hygiene (review findings I1/I2) ──
-
-test('Type 1 %: non-integer discountPct is misconfigured → plain price', () => {
-  // 20.5 is not a whole 1..99 → fall back to plain, not a 20.5% discount.
-  const r = computeOfferPrice(t1pct({ discountPct: 20.5 }), '2026-09-01', '2026-09-11');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 1000); // 10 nights * 100 plain
-});
-
-test('Type 1 %: a fraction like 0.2 is rejected (not treated as 0.2%)', () => {
-  const r = computeOfferPrice(t1pct({ discountPct: 0.2 }), '2026-09-01', '2026-09-11');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 1000);
-});
-
-test('Type 1 %: pct boundaries — 0 and 100 rejected, 1 and 99 accepted', () => {
-  assert.equal(computeOfferPrice(t1pct({ discountPct: 0 }), '2026-09-01', '2026-09-11').applied, false);
-  assert.equal(computeOfferPrice(t1pct({ discountPct: 100 }), '2026-09-01', '2026-09-11').applied, false);
-  assert.equal(computeOfferPrice(t1pct({ discountPct: 1 }), '2026-09-01', '2026-09-11').applied, true);
-  assert.equal(computeOfferPrice(t1pct({ discountPct: 99 }), '2026-09-01', '2026-09-11').applied, true);
-});
-
-test('Type 1 %: 33% off yields a clean cents value, not 669.9999…', () => {
-  // 10 in-window nights, rate 100, 33% off → 10*100*0.67 = 670 exactly (rounded).
-  const r = computeOfferPrice(t1pct({ discountPct: 33 }), '2026-09-01', '2026-09-11');
-  assert.equal(r.applied, true);
-  assert.equal(r.total, 670);
-});
-
-// ── Type 1 — exactly one mechanism ─────────────────────────────────────────
-
-test('Type 1: zero discount mechanisms → plain price', () => {
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 5, startDate: '2026-09-01', endDate: '2026-09-30' },
-    '2026-09-01', '2026-09-11',
-  );
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 1000);
-});
-
-test('Type 1: two discount mechanisms → plain price (ambiguous config)', () => {
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 5, discountPct: 20, discountPerDay: 10,
-      startDate: '2026-09-01', endDate: '2026-09-30' },
-    '2026-09-01', '2026-09-11',
-  );
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 1000);
-});
-
-// ── Type 1 per-day — negative per-night is not clamped (trust the sheet) ───
-
-test('Type 1 per-day: perDay > rate produces a negative per-night (no clamp)', () => {
-  // rate 100, perDay 150 → each in-window night = -50. 5 in-window → -250.
-  const r = computeOfferPrice(
-    { type: 'Type 1', rate: 100, minimumToBook: 5, discountPerDay: 150,
-      startDate: '2026-09-01', endDate: '2026-09-30' },
-    '2026-09-01', '2026-09-06',
-  );
-  assert.equal(r.applied, true);
-  assert.equal(r.total, -250);
-});
-
-// ── Type 2 — misconfiguration falls back to plain ─────────────────────────
-
-test('Type 2: paid + free !== minToBook is misconfigured → plain price', () => {
-  // minToBook 9 but paid 5 + free 3 = 8 → mismatch. Book the 9-night window.
-  const r = computeOfferPrice(t2({ paidNights: 5, freeNights: 3 }), '2026-09-01', '2026-09-10');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 900); // 9 nights * 100 plain
-});
-
-test('Type 2: paid < 1 is misconfigured → plain price', () => {
-  const r = computeOfferPrice(t2({ paidNights: 0, freeNights: 9 }), '2026-09-01', '2026-09-10');
-  assert.equal(r.applied, false);
-  assert.equal(r.total, 900);
+test('priceWithOffer: an unpriced night → null; bad dates → null; never throws', () => {
+  const o = offer({ startDate: '2027-09-20', endDate: '2027-10-10', minNights: 1, deal: '% off', amount: 10 });
+  assert.equal(priceWithOffer(o, '2027-09-29', '2027-10-02', P27), null);
+  assert.equal(priceWithOffer(o, 'x', '2027-10-02', P27), null);
+  assert.equal(offerApplies(o, '2027-10-02', '2027-09-29', 'B1'), false);
 });

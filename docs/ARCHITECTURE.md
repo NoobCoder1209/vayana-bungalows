@@ -97,8 +97,8 @@ flowchart TD
     CORS -->|yes| P204["204 + CORS headers"]
     CORS -->|no| Route{"path?"}
 
-    Route -->|GET /offers| Offers["Read offers from the Sheet<br/>(hide tier NAME + High/Mid/Low structure;<br/>per-night price IS shown)<br/>→ public offer list"]
-    Route -->|POST /price| Price["Compute the total for<br/>the selected dates<br/>→ just a number"]
+    Route -->|GET /offers| Offers["Read Website offers from the 2027 sheet<br/>(only On site + Status \"On site\";<br/>Note/Kind never sent)<br/>→ public offer list"]
+    Route -->|POST /price| Price["Compute the total for<br/>the selected dates + bungalow<br/>→ total (cents) + applied offer"]
     Route -->|POST /submit| Submit["Validate + captcha +<br/>append the enquiry row"]
     Route -->|anything else| P404["404 not-found"]
 
@@ -107,12 +107,12 @@ flowchart TD
     Submit --> Sheet
 ```
 
-- **`GET /offers`** — public, cacheable. Powers the home-page offers section. It
-  hides the tier **name** and the High/Mid/Low **structure**, but exposes the
-  selected tier's per-night price as a generic `price` field.
-- **`POST /price`** — public. Given check-in/out, returns *only* the total euro
-  price — the raw per-night rates and how the total was derived never reach the
-  browser.
+- **`GET /offers`** — public, cacheable. Powers the home-page offers section:
+  per offer its titles (BG/EN), bungalow, dates, fixed-dates/min-nights, deal and
+  amount, plus an example list/offer price and saving the Worker works out itself.
+  The internal Note (L), Kind (M) and Status (N) are never sent.
+- **`POST /price`** — public. Given check-in/out and the bungalow, returns the
+  total in euros (with cents) and which offer applied, if any.
 - **`POST /submit`** — the enquiry form action. Guarded (see §6).
 
 All three read the **same Google Sheet**; `/offers` and `/price` share one cached
@@ -165,9 +165,12 @@ can still enquire — the price is just left blank for the owner to fill.
 Both `/offers` and `/price` read two places in parallel and cache the result
 together for 60 seconds:
 
-- **Offers tab, rows 3–8 (`A3:N8`)** of the main spreadsheet (`GSHEETS_SHEET_ID`)
-  — the offers/promotions (e.g. "stay 9 nights, pay 6").
-- **"Prices & Targets" tab, `B3:D40`** of the 2027 spreadsheet (`PRICES_SHEET_ID`)
+- **"Website offers" tab, `A2:N52`** of the 2027 spreadsheet (`DATA_SHEET_ID`)
+  — the offers (row 2 = headers, read by name; L Note and M Kind unused). An
+  offer is shown when On site (A) is ticked, Status (N) is exactly `On site`,
+  the Worker's own row checks pass, and today in Bulgaria is on or before the
+  last show day (Show until, else Stay from for fixed dates / Stay to − 1).
+- **"Prices & Targets" tab, `B3:D52`** of the same file
   — the seasonal rate table (Start · End inclusive · €/night), used to price a
   stay when *no* offer applies, the nights of a stay outside an offer's dates,
   and the "From €X / night" figure. If this sheet can't be read, `/price`
@@ -176,19 +179,19 @@ together for 60 seconds:
 ```mermaid
 flowchart TD
     subgraph Sheet["Google Sheets"]
-      OffersRows["Offers tab A3:N8 — promotions"]
-      Bands["2027 sheet · Prices & Targets B3:D40<br/>(Start · End · €/night)"]
+      OffersRows["2027 sheet · Website offers A2:N52"]
+      Bands["2027 sheet · Prices & Targets B3:D52<br/>(Start · End · €/night)"]
     end
 
     Sheet -->|two parallel reads| Cache["60s in-memory cache<br/>{ offers, bands }"]
 
-    Cache --> OffersRoute["GET /offers<br/>→ hide tier NAME/structure,<br/>expose per-night price"]
+    Cache --> OffersRoute["GET /offers<br/>→ public offers + fromPrice"]
     Cache --> PriceRoute["POST /price"]
 
-    PriceRoute --> Match{"does an offer<br/>apply to these dates?"}
-    Match -->|yes| OfferCalc["price via the offer<br/>(discount / pay-X-get-Y)<br/>→ cents"]
+    PriceRoute --> Match{"first offer (sheet order)<br/>that applies to these<br/>dates + bungalow?"}
+    Match -->|yes| OfferCalc["priceWithOffer():<br/>deal on the offer nights,<br/>regular price on the rest → cents"]
     Match -->|no| Standard["standardPrice():<br/>sum each night at its<br/>seasonal band rate → cents"]
-    OfferCalc --> Total["route rounds to whole € → total"]
+    OfferCalc --> Total["total (cents, never below 0)"]
     Standard --> Total
 ```
 
@@ -199,13 +202,14 @@ flowchart TD
    next request re-reads and recovers. This is what keeps the price from
    intermittently going blank. See `getCachedData` in `worker/src/offers.js`.
 2. **Rate-band dates are matched by month/day, ignoring the year** — the sheet's
-   2026 dates are a *template* that applies to April–September of any year. Band
+   dates are a *template* that applies to April–September of any year. Band
    **End is inclusive** (the last night charged), which is the *opposite* of an
    offer window's end (the checkout day, exclusive). Don't conflate them.
-3. **Rounding is two-stage.** Both the offer path (`computeOfferPrice`) and the
-   standard path (`standardPrice`) round to **cents** internally; the `/price`
-   *route* then does a single `Math.round` to a **whole euro** on the merged
-   total (so the enquiry's integer-only price field always gets a clean number).
+3. **Offer rules** (`worker/src/pricing.js`): deals apply only to the stay's
+   *offer nights* (inside the window); fixed dates need the exact stay; Min
+   nights counts offer nights; a B1/B2/B3 offer applies only to that bungalow;
+   Free nights are the cheapest offer nights, once per stay; the first row that
+   applies wins; totals keep cents.
 
 ---
 
@@ -330,8 +334,8 @@ straight to `main`.
 
 | I want to… | Touch this | Then |
 |---|---|---|
-| Edit a promotion / its discount | The **Offers tab** (rows 3–8) in the Sheet | Live within ~60s (cache) |
-| Change the standard nightly price | **Prices & Targets** (B3:D40) in the 2027 spreadsheet | Live within ~60s |
+| Edit a promotion / its discount | **Website offers** in the 2027 spreadsheet | Live within ~60s (cache) |
+| Change the standard nightly price | **Prices & Targets** (B3:D52) in the 2027 spreadsheet | Live within ~60s |
 | Change a booked-date / availability | The **Bookings** tab in the 2027 spreadsheet | Live after the 10-min refresh job |
 | Change visible copy | `locales/en.json` **and** `bg.json` | PR → merge (deploys the site) |
 | Change a page's layout/look | that page's `index.html` + `assets/css` | PR → merge |
@@ -346,7 +350,7 @@ straight to `main`.
 
 - **Worker** — the Cloudflare serverless script (`worker/`); the only thing that
   talks to Google Sheets with credentials.
-- **Offers tab** — the sheet tab holding the promotions.
+- **Website offers** — the 2027 spreadsheet's tab holding the offers.
 - **Prices & Targets** — the 2027 spreadsheet's tab holding the seasonal rate
   table.
 - **Enquires tab** — where submitted enquiries land as rows (price = Column L).

@@ -20,6 +20,7 @@
 // Worker requires Turnstile, which itself requires JS, so no-JS users
 // genuinely cannot post the form).
 
+import { fixedOfferState, lockPicker, unlockPicker } from './util/offer-lock.js';
 import { Bulgarian } from 'flatpickr/dist/l10n/bg.js';
 import { currentLocale } from './util/current-locale.js';
 
@@ -340,6 +341,10 @@ export function initEnquiry() {
   // ?price= that lands here so the enquiry records the end price. Absent on
   // direct visits; like bungalow, excluded from the missing-element bail below.
   const priceInput = form.querySelector('[data-enquiry-price]');
+  // Optional — a fixed-dates offer's ?offerBungalow= (Any|B1|B2|B3) and the
+  // note that tells the guest the dates are fixed and which bungalow it's for.
+  const offerBungalowInput = form.querySelector('[data-enquiry-offer-bungalow]');
+  const offerNote = form.querySelector('[data-enquiry-offer-note]');
   const modal = document.getElementById('enquiry-modal');
 
   // Hard requirements: bail and warn on any missing element so future
@@ -511,21 +516,6 @@ export function initEnquiry() {
 
   const params = new URLSearchParams(window.location.search);
 
-  // URL-param pre-fill: `?offer=<text>` populates the message textarea when a
-  // visitor clicks "Take the offer" in the home-page offer modal. This IS free
-  // text composed from OUR OWN offers sheet, so we accept the value — but
-  // defensively: assigning to textarea.value is XSS-safe (it becomes a text
-  // node, never parsed as HTML), and we still (a) strip control chars,
-  // (b) cap length at MAX_MESSAGE_LEN so
-  // a tampered/overlong URL can't blow past the server guard, and (c)
-  // empty-only-fill (never clobber text the guest already typed). URLSearchParams.get already percent-decodes.
-  const offerParam = params.get('offer');
-  if (offerParam && !message.value.trim()) {
-    message.value = offerParam
-      .replace(/[\x00-\x1f\x7f]/g, " ")
-      .slice(0, MAX_MESSAGE_LEN);
-  }
-
   // URL-param pre-fill: `?bungalow=1|2|3` populates the invisible hidden field
   // when the visitor arrives from a specific bungalow's /stay/ pill. We accept
   // only the compact keys 1/2/3 (client-side hygiene; the Worker re-validates
@@ -539,13 +529,13 @@ export function initEnquiry() {
   }
 
   // URL-param pre-fill: `?price=<bare number>` populates the invisible price
-  // field from the /stay/ pill (computed stay price) or the Offers modal (offer
-  // after-price). Accept a plain integer only (client-side hygiene; the Worker
-  // re-sanitises to digits). Junk, missing, or the field itself absent leaves it
+  // field from the /stay/ pill (computed stay price) or a fixed-dates offer (its
+  // offer price). Accept a plain amount with up to 2 decimals (client-side
+  // hygiene; the Worker re-validates). Junk, missing, or the field itself absent leaves it
   // blank, so a non-priced enquiry records no price (blank Column L). Structured,
   // NOT prose — never touches the message textarea.
   const priceParam = params.get('price');
-  if (priceInput && /^\d{1,7}$/.test(priceParam || '')) {
+  if (priceInput && /^\d{1,7}(?:\.\d{1,2})?$/.test(priceParam || '')) {
     priceInput.value = priceParam;
   }
 
@@ -584,6 +574,38 @@ export function initEnquiry() {
       fpCheckout.setDate(d, false);
     }
   }
+
+  // Fixed-dates offer (?fixed=1): lock the pickers to the offer's dates and
+  // show the offer note — or, if either date was rejected above, drop the
+  // offer price/bungalow so they can't be recorded against other dates
+  // (see util/offer-lock.js).
+  const offer = fixedOfferState(params, fpCheckin.selectedDates.length > 0 && fpCheckout.selectedDates.length > 0);
+  if (offer.locked) {
+    lockPicker(fpCheckin);
+    lockPicker(fpCheckout);
+    if (offerBungalowInput) offerBungalowInput.value = offer.offerBungalow;
+    if (offerNote) {
+      const nd = offerNote.dataset;
+      const name = offer.offerBungalow !== 'Any' ? nd[`name${offer.offerBungalow}`] : '';
+      offerNote.textContent = name
+        ? (nd.bungalowTmpl || 'Offer dates are fixed. The offer is for the {name} bungalow.').replace(/\{name\}/g, name)
+        : (nd.anyTmpl || 'Offer dates are fixed. The offer is for any free bungalow.');
+      offerNote.hidden = false;
+    }
+  } else if (offer.fixed) {
+    if (priceInput) priceInput.value = '';
+    if (bungalowInput) bungalowInput.value = '';
+  }
+
+  // Undo the offer state (after a successful send, so a second enquiry from
+  // the same tab starts clean). Hidden inputs keep their value through
+  // form.reset(), so they are cleared explicitly.
+  const clearOfferState = () => {
+    unlockPicker(fpCheckin);
+    unlockPicker(fpCheckout);
+    for (const el of [priceInput, bungalowInput, offerBungalowInput]) if (el) el.value = '';
+    if (offerNote) { offerNote.textContent = ''; offerNote.hidden = true; }
+  };
 
   // Show an inline error and (optionally) mark a specific field. We set
   // aria-invalid AND wire the field to the error pill via aria-errormessage
@@ -744,6 +766,7 @@ export function initEnquiry() {
     // <input> value, but the picker still thinks a date is selected
     // and the next open shows it highlighted. Calling .clear() syncs
     // the picker with the cleared input.
+    clearOfferState();
     fpCheckin.clear();
     fpCheckout.clear();
     // After flatpickr.clear(), the check-out minDate is still anchored
@@ -945,6 +968,9 @@ export function initEnquiry() {
       // or '' when the enquiry didn't come from a /stay/ pill or Offers modal.
       // The Worker sanitises it to digits for Column L; a blank value is fine.
       price: priceInput ? priceInput.value : '',
+      // A fixed-dates offer's bungalow (Any|B1|B2|B3), or ''. Recorded once
+      // the Enquiries tab moves to the 2027 sheet.
+      offerBungalow: offerBungalowInput ? offerBungalowInput.value : '',
       // Emit-locale of the page the user submitted from. The Worker uses
       // this to build a locale-aware redirect back (no-JS form path) AND
       // to write a locale column on the Sheet so the reply-back operator
