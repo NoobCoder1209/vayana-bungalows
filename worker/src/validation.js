@@ -5,7 +5,7 @@
 // Every accepted field is also SANITISED before going into the sheet:
 // trim, length-cap, formula-injection neutraliser (prepend "'" if first
 // char is one of `= + - @`). The cleaned values are returned in
-// `result.cleaned` keyed by column name in the Enquires tab.
+// `result.cleaned` keyed by column name in the Website enquiries tab.
 
 // Mirrors enquiry.js (EMAIL_RE — kept byte-identical, locked by
 // assets/js/__tests__/enquiry-email-regex.test.mjs)
@@ -33,10 +33,11 @@ const ALLOWED_LOCALES = new Set(['en', 'bg']);
 const DEFAULT_LOCALE = 'en';
 
 // Bungalow — optional metadata. The /stay/ pill sends a compact key ('1'|'2'|
-// '3'); we map it to a human-readable label written to Column B of the Enquires
+// '3'); we map it to the sheet's bungalow key (B1/B2/B3) written to Column B of the Website enquiries
 // sheet. The label is authored HERE (never taken from the client), so a spoofed
 // value can only ever select a known label or fall through to '' (blank).
-const BUNGALOW_LABELS = { '1': 'Bungalow 1', '2': 'Bungalow 2', '3': 'Bungalow 3' };
+// The bungalow keys used across the 2027 sheet (Bookings, Website offers).
+const BUNGALOW_LABELS = { '1': 'B1', '2': 'B2', '3': 'B3' };
 // Children and Infants are OPTIONAL. The form's default state shows a
 // label-style placeholder ("CHILDREN" / "INFANTS") whose <option> has
 // an empty value, and includes "-" as a real selectable option meaning
@@ -67,7 +68,7 @@ const ALLOWED_PETS = new Set(['', '-', '0', '1', '2']);
 
 // adults + children must not exceed this. Enforced client-side by the guest
 // stepper (assets/js/enquiry.js) and re-checked here so a hand-crafted POST
-// can't write an out-of-policy party into the Enquires sheet.
+// can't write an out-of-policy party into the enquiries sheet.
 const COMBINED_MAX = 4;
 
 function normaliseOptionalCount(raw) {
@@ -163,7 +164,9 @@ export function validateBody(body) {
   if (phoneRaw.length === 0 || phoneRaw.length > MAX_PHONE_LEN || !PHONE_RE.test(phoneRaw)) {
     invalid.push('phone');
   } else {
-    cleaned.phone = neutraliseFormula(phoneRaw);
+    // PHONE_RE allows only digits, spaces, - ( ) and a leading +, so a phone
+    // can never be a formula; no quote prefix (it would be stored literally).
+    cleaned.phone = phoneRaw;
   }
 
   const checkin = parseDate(body.checkin);
@@ -260,12 +263,12 @@ export function validateBody(body) {
 
   // Bungalow — optional. The /stay/ pill sends a compact key ('1'|'2'|'3');
   // it's absent on direct /enquiries/ visits or the generic "Send an enquiry"
-  // CTA. We map the key to a human-readable label for the sheet and NEVER
-  // trust a client-supplied label — an unknown or missing value degrades to
+  // CTA. We map the key to the sheet's bungalow key (B1/B2/B3) and NEVER
+  // trust a client-supplied value — an unknown or missing value degrades to
   // '' (blank Column B), never a 400. Same rationale as the locale field: this
   // is UX metadata (which bungalow to reply about), not typed enquiry content,
   // so a tampered value must not fail an otherwise-valid submission. Because
-  // the label comes from our own map (not the client), no formula-neutralising
+  // the value comes from our own map (not the client), no formula-neutralising
   // is needed.
   const bungalowRaw = String(body.bungalow ?? '').trim();
   cleaned.bungalow = BUNGALOW_LABELS[bungalowRaw] || '';

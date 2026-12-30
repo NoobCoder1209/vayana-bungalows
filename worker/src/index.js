@@ -43,6 +43,9 @@ import { hashIp } from './lib/ip-hash.js';
 const KNOWN_LOCALES = new Set(['en', 'bg']);
 const DEFAULT_LOCALE = 'en';
 
+// Longest /submit waits for the price lookup before saving without a price.
+const PRICE_LOOKUP_MS = 3000;
+
 function sniffLocale(body) {
   if (!body || typeof body !== 'object') return DEFAULT_LOCALE;
   const raw = typeof body.locale === 'string' ? body.locale.trim() : '';
@@ -238,7 +241,7 @@ export default {
     try {
       ipHash = await hashIp(ip, env.IP_HASH_SALT);
     } catch {
-      // Salt missing / too short — refuse to write unsalted hashes (the
+      // Salt missing / too short — refuse to use unsalted hashes (the
       // privacy policy promises salted). 500 because this is a config
       // issue we (the operator) caused, not a client-correctable one.
       console.error('ip-hash-salt-missing — refusing to proceed without salted IP hashes');
@@ -371,13 +374,36 @@ export default {
       );
     }
 
-    // 9. Append to sheet
+    // 9. Price — worked out by the Worker for the enquiry's own dates and
+    //    bungalow (same engine as /price); the browser's ?price is NOT trusted.
+    //    If the prices/offers can't be read, the enquiry is still saved, just
+    //    without a price. Column B gets the guest's bungalow, or — when the
+    //    price came from an offer for any bungalow — "Any".
+    const cleaned = validation.cleaned;
+    let price = '';
+    let bungalow = cleaned.bungalow || '';
+    // At most PRICE_LOOKUP_MS: a slow/hanging Sheets read must never hold up
+    // saving the enquiry — it is saved without a price instead.
+    let timer;
     try {
-      await appendEnquiry(env, {
-        timestamp: new Date().toISOString(),
-        ...validation.cleaned,
-        source_ip_hash: ipHash,
-      });
+      const { offers, bands } = await Promise.race([
+        getCachedSheetData(env),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('price-timeout')), PRICE_LOOKUP_MS); }),
+      ]);
+      const r = bestPrice(offers, cleaned.checkin, cleaned.checkout, bands, cleaned.bungalow || null);
+      if (r) {
+        price = r.total;
+        if (r.applied && !bungalow) bungalow = r.offer.bungalow; // 'Any'
+      }
+    } catch {
+      console.error('submit.price-unavailable');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    // 10. Write to the Website enquiries tab
+    try {
+      await appendEnquiry(env, { ...cleaned, now: new Date(), price, bungalow });
     } catch {
       // Generic log only — never echo the underlying error (could leak SA fragments).
       console.error('sheets.append failed');
@@ -392,7 +418,7 @@ export default {
       );
     }
 
-    // 10. Success
+    // 11. Success
     return isJson
       ? jsonResponse({ ok: true }, 200, request, env)
       : redirectResponse('/enquiries/thanks/', request, env, locale);

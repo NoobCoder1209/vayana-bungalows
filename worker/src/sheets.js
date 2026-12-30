@@ -105,71 +105,80 @@ export async function getAccessToken(env) {
   return cachedToken;
 }
 
+// Google Sheets date serials (days since 1899-12-30), so the tab's date and
+// date-time columns format them (dd.mm.yyyy / dd.mm.yyyy hh:mm).
+const SERIAL_EPOCH = Date.UTC(1899, 11, 30);
+const isoToSerial = (iso) => (Date.parse(`${iso}T00:00:00Z`) - SERIAL_EPOCH) / 86400000;
+
+// The moment `now` as a date-time serial in Bulgarian local time (what the
+// owner expects to see in "Received").
+export function sofiaDateTimeSerial(now = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Sofia', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now).map((p) => [p.type, p.value]));
+  const local = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  return (local - SERIAL_EPOCH) / 86400000;
+}
+
+const quoteTab = (tab) => `'${tab.replace(/'/g, "''")}'`;
+const num = (v) => (v === '' || v === undefined || v === null ? '' : Number(v));
+
+/**
+ * Write one enquiry to the 2027 spreadsheet's Website enquiries tab
+ * (DATA_SHEET_ID · ENQUIRIES_TAB), columns A:N only:
+ *
+ *   A Received (date-time) | B Bungalow (B1|B2|B3, Any for an any-bungalow
+ *   offer, or '') | C Name | D Email | E Phone | F Check-in (date) |
+ *   G Check-out (date) | H Adults | I Children | J Infants | K Pets |
+ *   L Message | M Price (€) | N Consent
+ *
+ * Columns O (Status) and R (Nights) are the owner's ARRAYFORMULAs, and P/Q
+ * are typed by the owner: they are NEVER written (writing into O or R would
+ * break the formula for the whole column).
+ *
+ * Values are RAW (never parsed as formulas). insertDataOption=OVERWRITE fills
+ * the tab's pre-formatted empty rows instead of inserting unformatted ones.
+ * Throws on a failed write (route → 502).
+ */
 export async function appendEnquiry(env, row) {
-  if (!env.GSHEETS_SHEET_ID || !env.GSHEETS_ENQUIRES_TAB) {
+  if (!env.DATA_SHEET_ID || !env.ENQUIRIES_TAB) {
     throw new Error('sheets-config-missing');
   }
 
   const token = await getAccessToken(env);
-  const range = encodeURIComponent(
-    `'${env.GSHEETS_ENQUIRES_TAB.replace(/'/g, "''")}'!A:P`,
-  );
-  const url =
-    `${SHEETS_BASE}/${encodeURIComponent(env.GSHEETS_SHEET_ID)}` +
-    `/values/${range}:append` +
-    `?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+  const tab = quoteTab(env.ENQUIRIES_TAB);
+  const base = `${SHEETS_BASE}/${encodeURIComponent(env.DATA_SHEET_ID)}/values/`;
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
 
-  // Column order — keep in lockstep with the header row in the sheet.
-  // Adding/moving a column? Update BOTH the sheet and this array.
-  //
-  // Current layout (A:P, 16 columns):
-  //   A timestamp | B bungalow | C name | D email | E phone | F checkin |
-  //   G checkout | H adults | I children | J infants | K pets | L message |
-  //   M price | N consent | O source_ip_hash | P locale
-  //
-  // History (already shipped; no outstanding header action):
-  //   - Turnstile managed mode is binary (no numeric score), so there is no
-  //     captcha_score column — a placeholder briefly existed during planning
-  //     and was removed.
-  //   - Task #167 added Locale; Task (bungalow) put the bungalow label in B,
-  //     replacing the opaque `ref` (since removed entirely — no longer
-  //     generated or returned).
-  //   - Pets added as Column K (between infants J and message L), shifting
-  //     message/price/consent/ip_hash/locale each one column right (A:O→A:P).
   const values = [[
-    row.timestamp,
+    sofiaDateTimeSerial(row.now),
     row.bungalow,
     row.name,
     row.email,
     row.phone,
-    row.checkin,
-    row.checkout,
-    row.adults,
-    row.children,
-    row.infants,
-    row.pets,
+    isoToSerial(row.checkin),
+    isoToSerial(row.checkout),
+    num(row.adults),
+    num(row.children),
+    num(row.infants),
+    num(row.pets),
     row.message,
-    row.price,
-    row.consent,
-    row.source_ip_hash,
-    row.locale,
+    typeof row.price === 'number' ? row.price : '',
+    row.consent === 'true',
   ]];
 
   let res;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ values }),
-    });
+    res = await fetch(
+      `${base}${encodeURIComponent(`${tab}!A:N`)}:append?valueInputOption=RAW&insertDataOption=OVERWRITE`,
+      { method: 'POST', headers, body: JSON.stringify({ values }) },
+    );
   } catch {
     throw new Error('sheets-fetch-failed');
   }
   if (!res.ok) {
-    // Read body length only — never the body itself.
+    // Status only — never the body.
     throw new Error(`sheets-append-failed:${res.status}`);
   }
 }

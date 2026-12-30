@@ -1,247 +1,235 @@
-// Worker-side test pinning the ENQUIRY SHEET ROW CONTRACT.
-//
-// The whole point of the "record originating bungalow" change is that the
-// bungalow label must land in *Column B* of the Enquires sheet (index 1 of the
-// appended row), and the row must stay 14 columns wide (range A:N). validateBody
-// coverage (locale.test.mjs) stops one layer short of that — it proves the label
-// is *computed*, not that it lands in the right *cell*. This test closes that
-// gap by driving a real POST /submit through worker.fetch and capturing the
-// exact array sent to the Sheets append API.
-//
-// A future refactor that reorders the row array, or a fat-finger swapping two
-// lines in sheets.js, would silently write the bungalow into the wrong column
-// and every other test would still pass. This one would fail — which is exactly
-// the "schema drift" the sheets.js column-order comment warns about.
+// Worker-side test pinning the ENQUIRY SHEET ROW CONTRACT for the 2027
+// spreadsheet's "Website enquiries" tab. Drives a real POST /submit through
+// worker.fetch and captures the exact requests sent to the Sheets API:
+//   - the A:N append (14 values, RAW, OVERWRITE into the pre-formatted rows);
+//   - nothing else: never O (Status formula), P/Q (owner), R (Nights formula)
+//     or anything to the right — the header row is protected and the offer
+//     shows up only as "Any" in B (any-bungalow offer) and its price in M.
+// The price is worked out by the Worker (same engine as /price) from the
+// Prices & Targets + Website offers reads, which are mocked here too.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import worker from '../src/index.js';
-import { _resetForTests } from '../src/sheets.js';
+import { _resetForTests, sofiaDateTimeSerial } from '../src/sheets.js';
 import { _resetForTests as resetRateLimit } from '../src/rate-limit.js';
+import { _resetOffersCacheForTests } from '../src/offers.js';
 
-// Real throwaway RSA key: getAccessToken() imports it via jose.importPKCS8 and
-// RS256-signs a JWT before the (mocked) OAuth fetch, so a placeholder would fail
-// import and never reach the mocked network. Never leaves the test process.
 const FAKE_SA_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
   .privateKey.export({ type: 'pkcs8', format: 'pem' });
-const FAKE_SA = JSON.stringify({
-  client_email: 'x@y.iam.gserviceaccount.com',
-  private_key: FAKE_SA_KEY,
-});
+const FAKE_SA = JSON.stringify({ client_email: 'x@y.iam.gserviceaccount.com', private_key: FAKE_SA_KEY });
 
 const submitEnv = {
   ALLOWED_ORIGINS: 'http://localhost:5173',
-  GSHEETS_SHEET_ID: 'SHEET',
-  GSHEETS_ENQUIRES_TAB: 'Enquires',
   GSHEETS_SA_JSON: FAKE_SA,
   TURNSTILE_SECRET: 'test-secret',
-  // hashIp hard-fails on a salt < 32 chars; give it a 32-char hex.
   IP_HASH_SALT: '0'.repeat(32),
+  DATA_SHEET_ID: 'DATA',
+  PRICES_TAB: 'Prices & Targets',
+  OFFERS_TAB: 'Website offers',
+  ENQUIRIES_TAB: 'Website enquiries',
 };
 
-// A complete, valid enquiry body. bungalow:'2' is the field under test.
+const serial = (y, m, d) => Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
+// Prices & Targets rows (year-agnostic): June 1–18 €90, June 19–30 €120.
+const BANDS = [[serial(2027, 6, 1), serial(2027, 6, 18), 90], [serial(2027, 6, 19), serial(2027, 6, 30), 120]];
+const OFFER_HEADER = ['On site', 'Title (BG)', 'Title (EN)', 'Bungalow', 'Stay from', 'Stay to', 'Show until',
+  'Deal', 'Amount', 'Fixed dates', 'Min nights', 'Note', 'Kind', 'Status'];
+// 2099 dates so the Worker's last-show-day check never expires them.
+const B2_JUNE = [true, 'Юни в Lemon', 'June in Lemon', 'B2', serial(2099, 6, 1), serial(2099, 6, 30), '',
+  '% off', 10, false, 3, '', '', 'On site'];
+
 function submitBody(overrides = {}) {
   return JSON.stringify({
-    name: 'Ivan Petrov',
-    email: 'ivan@example.com',
-    phone: '+359888123456',
-    checkin: '2027-06-15',
-    checkout: '2027-06-20',
-    adults: '2',
-    children: '0',
-    infants: '0',
-    pets: '0',
-    message: 'Hi',
-    consent: 'true',
-    locale: 'en',
-    'cf-turnstile-response': 'dummy-token',
-    alt_url: '', // honeypot empty → real submit path
+    name: 'Ivan Petrov', email: 'ivan@example.com', phone: '+359888123456',
+    checkin: '2099-06-15', checkout: '2099-06-20',
+    adults: '2', children: '1', infants: '0', pets: '1',
+    message: 'Hi', consent: 'true', locale: 'en',
+    'cf-turnstile-response': 'dummy-token', alt_url: '',
     ...overrides,
   });
 }
+const submitReq = (body) => new Request('https://w.example/submit', {
+  method: 'POST',
+  headers: { origin: 'http://localhost:5173', 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+  body,
+});
 
-// Fixed client IP is fine: each test resets the in-memory rate limiter (and the
-// token cache) in withCapturedAppend's finally, so buckets never accumulate
-// across tests regardless of run order or how many requests fire.
-const submitReq = (body) =>
-  new Request('https://w.example/submit', {
-    method: 'POST',
-    headers: {
-      origin: 'http://localhost:5173',
-      'content-type': 'application/json',
-      'cf-connecting-ip': '203.0.113.7',
-    },
-    body,
-  });
-
-// Mock the three upstreams POST /submit hits: OAuth token, Turnstile
-// siteverify (force success), and the Sheets values:append — capturing the
-// append request body so the test can inspect the exact row array written.
-function withCapturedAppend(run) {
+// Mock every upstream: OAuth, Turnstile, the two reads and the append.
+function withSheets({ offers = [OFFER_HEADER], prices = BANDS } = {}, run) {
   const real = globalThis.fetch;
-  const captured = { appendBody: null };
-  globalThis.fetch = async (url, opts) => {
+  // writes: EVERY non-GET request to the Sheets API (must be exactly the one append).
+  const cap = { append: null, appendUrl: null, writes: [] };
+  globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
+    const d = decodeURIComponent(u);
     if (u.includes('oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
     }
     if (u.includes('challenges.cloudflare.com/turnstile')) {
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     }
-    if (u.includes('sheets.googleapis.com') && u.includes(':append')) {
-      captured.appendBody = JSON.parse(opts.body);
-      // Shape Google returns on a successful append.
-      return new Response(JSON.stringify({ updates: { updatedRows: 1 } }), { status: 200 });
+    if (u.includes('sheets.googleapis.com')) {
+      if ((opts.method || 'GET') !== 'GET') {
+        cap.writes.push(d);
+        if (u.includes(':append')) {
+          cap.appendUrl = d;
+          cap.append = JSON.parse(opts.body);
+        }
+        return new Response('{}', { status: 200 });
+      }
+      const answer = d.includes("'Website offers'") ? offers : prices;
+      if (answer === 'HANG') return new Promise(() => {});
+      if (typeof answer === 'number') return new Response('nope', { status: answer });
+      return new Response(JSON.stringify({ range: 'r', values: answer }), { status: 200 });
     }
     return new Response('unexpected', { status: 418 });
   };
   return Promise.resolve()
-    .then(() => run(captured))
-    .finally(() => { globalThis.fetch = real; _resetForTests(); resetRateLimit(); });
+    .then(() => run(cap))
+    .finally(() => { globalThis.fetch = real; _resetForTests(); resetRateLimit(); _resetOffersCacheForTests(); });
 }
+const submit = (body) => worker.fetch(submitReq(body), submitEnv, {});
 
-test('POST /submit writes the bungalow label into Column B (row index 1)', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ bungalow: '2' })), submitEnv, {});
-    assert.equal(res.status, 200, 'a valid submit must succeed');
-    assert.ok(captured.appendBody, 'the Sheets append must have been called');
-    const row = captured.appendBody.values[0];
-    assert.equal(row[1], 'Bungalow 2', 'Column B (index 1) must carry the bungalow label');
-    assert.equal(row.length, 16, 'row must be 16 columns wide (range A:P)');
+test('writes A:N only, RAW, into the pre-formatted rows (OVERWRITE) of the 2027 sheet', async () => {
+  await withSheets({}, async (cap) => {
+    assert.equal((await submit(submitBody({ bungalow: '1' }))).status, 200);
+    assert.ok(cap.appendUrl.includes("/spreadsheets/DATA/values/'Website enquiries'!A:N:append"), cap.appendUrl);
+    assert.match(cap.appendUrl, /valueInputOption=RAW/);
+    assert.match(cap.appendUrl, /insertDataOption=OVERWRITE/);
+    assert.equal(cap.append.values[0].length, 14, 'exactly A..N');
   });
 });
 
-test('POST /submit with no bungalow leaves Column B blank (still 16 columns)', async () => {
-  await withCapturedAppend(async (captured) => {
-    // Omit the bungalow key entirely — the direct-/enquiries/ visit case.
-    const body = submitBody();
-    const parsed = JSON.parse(body);
-    delete parsed.bungalow;
-    const res = await worker.fetch(submitReq(JSON.stringify(parsed)), submitEnv, {});
+test('row contents: date serials, B1/B2/B3, numbers, the Worker\'s price, consent TRUE', async () => {
+  await withSheets({}, async (cap) => {
+    const before = sofiaDateTimeSerial();
+    await submit(submitBody({ bungalow: '1' }));
+    const row = cap.append.values[0];
+    assert.ok(row[0] >= before && row[0] - before < 0.01, 'A Received = now (Bulgarian time) as a date-time serial');
+    assert.equal(row[1], 'B1');
+    assert.deepEqual(row.slice(2, 5), ['Ivan Petrov', 'ivan@example.com', '+359888123456'], 'phone without a quote prefix');
+    assert.equal(row[5], serial(2099, 6, 15), 'F Check-in as a date serial');
+    assert.equal(row[6], serial(2099, 6, 20), 'G Check-out as a date serial');
+    assert.deepEqual(row.slice(7, 11), [2, 1, 0, 1], 'H–K guests as numbers');
+    assert.equal(row[11], 'Hi');
+    assert.equal(row[12], 4 * 90 + 120, 'M Price: 15–18 Jun at 90 + 19 Jun at 120, worked out by the Worker');
+    assert.equal(row[13], true);
+    assert.equal(cap.writes.length, 1, 'exactly one write: the A:N append');
+  });
+});
+
+test('the browser\'s price is ignored (a tampered ?price can\'t reach the sheet)', async () => {
+  await withSheets({}, async (cap) => {
+    await submit(submitBody({ bungalow: '1', price: '1' }));
+    assert.equal(cap.append.values[0][12], 480);
+  });
+});
+
+test('a bungalow offer: offer price in M, the bungalow in B, nothing else written', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
+    await submit(submitBody({ bungalow: '2' }));
+    assert.equal(cap.append.values[0][12], 432, '480 − 10%');
+    assert.equal(cap.append.values[0][1], 'B2');
+    assert.equal(cap.writes.length, 1);
+  });
+});
+
+// A fixed-dates offer for any bungalow (15–20 Jun 2099, €20 off per night).
+const ANY_FIXED = [true, 'Юни', 'June', 'Any', serial(2099, 6, 15), serial(2099, 6, 20), '',
+  '€ off per night', 20, true, '', '', '', 'On site'];
+
+test('an any-bungalow offer with no bungalow picked: B = "Any", offer price in M', async () => {
+  await withSheets({ offers: [OFFER_HEADER, ANY_FIXED] }, async (cap) => {
+    await submit(submitBody());
+    assert.equal(cap.append.values[0][1], 'Any');
+    assert.equal(cap.append.values[0][12], 480 - 5 * 20);
+  });
+});
+
+test('an any-bungalow offer when the guest came from a bungalow: B keeps that bungalow', async () => {
+  await withSheets({ offers: [OFFER_HEADER, ANY_FIXED] }, async (cap) => {
+    await submit(submitBody({ bungalow: '3' }));
+    assert.equal(cap.append.values[0][1], 'B3');
+  });
+});
+
+test('a bungalow-only offer does not apply to another bungalow', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
+    await submit(submitBody({ bungalow: '1' }));
+    assert.equal(cap.append.values[0][12], 480);
+    assert.equal(cap.append.values[0][1], 'B1');
+  });
+});
+
+test('never writes to O, P, Q or R', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
+    await submit(submitBody({ bungalow: '2' }));
+    assert.equal(cap.writes.length, 1, 'exactly one write to the Sheets API');
+    assert.match(cap.writes[0], /'Website enquiries'!A:N:append/);
+  });
+});
+
+test('prices/offers unreadable → the enquiry is still saved, with a blank price and no offer', async () => {
+  await withSheets({ prices: 500 }, async (cap) => {
+    assert.equal((await submit(submitBody({ bungalow: '2' }))).status, 200);
+    assert.equal(cap.append.values[0][12], '');
+    assert.equal(cap.append.values[0][1], 'B2');
+  });
+});
+
+test('no bungalow and no any-bungalow offer → B blank', async () => {
+  await withSheets({ offers: [OFFER_HEADER, B2_JUNE] }, async (cap) => {
+    await submit(submitBody());
+    assert.equal(cap.append.values[0][1], '', 'a B2-only offer does not apply, so no "Any" either');
+  });
+});
+
+test('missing DATA_SHEET_ID / ENQUIRIES_TAB → 502 downstream', async () => {
+  for (const drop of ['DATA_SHEET_ID', 'ENQUIRIES_TAB']) {
+    const env = { ...submitEnv };
+    delete env[drop];
+    await withSheets({}, async () => {
+      const res = await worker.fetch(submitReq(submitBody()), env, {});
+      assert.equal(res.status, 502, drop);
+    });
+  }
+});
+
+test('sofiaDateTimeSerial: Bulgarian local time (UTC+2 winter, UTC+3 summer)', () => {
+  // 10:30 UTC = 12:30 in Sofia in January, 13:30 in July.
+  assert.equal(sofiaDateTimeSerial(new Date('2027-01-15T10:30:00Z')), serial(2027, 1, 15) + 12.5 / 24);
+  assert.equal(sofiaDateTimeSerial(new Date('2027-07-15T10:30:00Z')), serial(2027, 7, 15) + 13.5 / 24);
+  // 23:30 UTC on 31 Dec is already 1 Jan in Sofia.
+  assert.equal(sofiaDateTimeSerial(new Date('2026-12-31T23:30:00Z')), serial(2027, 1, 1) + 1.5 / 24);
+});
+
+test('a hanging price lookup does not hold up saving: saved after the timeout, price blank', async () => {
+  // Prices read never answers; the append must still happen (~3s timeout).
+  await withSheets({ prices: 'HANG' }, async (cap) => {
+    const res = await submit(submitBody({ bungalow: '1' }));
     assert.equal(res.status, 200);
-    const row = captured.appendBody.values[0];
-    assert.equal(row[1], '', 'Column B must be blank when no bungalow was sent');
-    assert.equal(row.length, 16);
+    assert.equal(cap.append.values[0][12], '');
   });
 });
 
-test('POST /submit does not put the bungalow anywhere else in the row', async () => {
-  // Guard against a copy-paste that writes the label into two cells: the
-  // label must appear ONLY at index 1, nowhere else in the row.
-  await withCapturedAppend(async (captured) => {
-    await worker.fetch(submitReq(submitBody({ bungalow: '3' })), submitEnv, {});
-    const row = captured.appendBody.values[0];
-    const hits = row.filter((c) => c === 'Bungalow 3');
-    assert.equal(hits.length, 1, 'the bungalow label must occupy exactly one cell');
-    assert.equal(row[1], 'Bungalow 3');
+// ── Server-side party limits (parity with the client stepper) ───────────────
+test('party limits: adults+children > 4 and infants > 2 are rejected (400); at the cap accepted', async () => {
+  assert.equal((await submit(submitBody({ adults: '2', children: '3' }))).status, 400);
+  assert.equal((await submit(submitBody({ infants: '3' }))).status, 400);
+  assert.equal((await submit(submitBody({ pets: '5' }))).status, 400);
+  resetRateLimit(); // the three rejected submits count towards the per-IP limit
+  await withSheets({}, async (cap) => {
+    assert.equal((await submit(submitBody({ adults: '3', children: '1', infants: '2' }))).status, 200);
+    assert.deepEqual(cap.append.values[0].slice(7, 10), [3, 1, 2]);
   });
 });
 
-// ── Price → Column M (index 12), with the trailing columns shifted right ──────
-
-test('POST /submit writes the price into Column M (row index 12), consent shifts to N', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ price: '500' })), submitEnv, {});
-    assert.equal(res.status, 200, 'a valid submit must succeed');
-    const row = captured.appendBody.values[0];
-    assert.equal(row[12], '500', 'Column M (index 12) must carry the price');
-    assert.equal(row[13], 'true', 'consent must have shifted to Column N (index 13)');
-    assert.ok(typeof row[14] === 'string' && row[14].length > 0, 'source_ip_hash present at Column O (index 14)');
-    assert.equal(row[15], 'en', 'locale must have shifted to Column P (index 15)');
-    assert.equal(row.length, 16, 'row must be 16 columns wide (range A:P)');
-    const hits = row.filter((c) => c === '500');
-    assert.equal(hits.length, 1, 'the price must occupy exactly one cell');
-  });
-});
-
-test('POST /submit with no price leaves Column M blank (still 16 columns)', async () => {
-  await withCapturedAppend(async (captured) => {
-    // Omit price entirely — the direct-/enquiries/ visit case.
-    const parsed = JSON.parse(submitBody());
-    delete parsed.price;
-    const res = await worker.fetch(submitReq(JSON.stringify(parsed)), submitEnv, {});
-    assert.equal(res.status, 200);
-    const row = captured.appendBody.values[0];
-    assert.equal(row[12], '', 'Column M must be blank when no price was sent');
-    assert.equal(row.length, 16);
-  });
-});
-
-test('POST /submit with junk price records blank Column M (never 400, never junk in the sheet)', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ price: 'abc' })), submitEnv, {});
-    assert.equal(res.status, 200, 'a junk price must not fail the submission');
-    assert.equal(captured.appendBody.values[0][12], '', 'junk price → blank Column M');
-  });
-});
-
-test('POST /submit with price and bungalow together lands both in their own cells', async () => {
-  await withCapturedAppend(async (captured) => {
-    await worker.fetch(submitReq(submitBody({ bungalow: '1', price: '600' })), submitEnv, {});
-    const row = captured.appendBody.values[0];
-    assert.equal(row[1], 'Bungalow 1', 'bungalow stays at Column B (index 1)');
-    assert.equal(row[12], '600', 'price at Column M (index 12)');
-    assert.equal(row.length, 16);
-  });
-});
-
-// ── Pets → Column K (index 10), inserted between infants and message ─────────
-
-test('POST /submit writes pets into Column K (index 10); message shifts to L', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ pets: '2' })), submitEnv, {});
-    assert.equal(res.status, 200, 'a valid submit must succeed');
-    const row = captured.appendBody.values[0];
-    assert.equal(row[10], '2', 'Column K (index 10) must carry pets');
-    assert.equal(row[11], 'Hi', 'message must have shifted to Column L (index 11)');
-    assert.equal(row.length, 16, 'row must be 16 columns wide (range A:P)');
-  });
-});
-
-test('POST /submit with out-of-range pets rejects (400 validation)', async () => {
-  const res = await worker.fetch(submitReq(submitBody({ pets: '5' })), submitEnv, {});
-  assert.equal(res.status, 400, 'pets outside 0..2 must fail validation');
-});
-
-test('POST /submit with no pets key leaves Column K at "0" (optional, normalised)', async () => {
-  await withCapturedAppend(async (captured) => {
-    const parsed = JSON.parse(submitBody());
-    delete parsed.pets;
-    const res = await worker.fetch(submitReq(JSON.stringify(parsed)), submitEnv, {});
-    assert.equal(res.status, 200, 'omitting pets must not fail the submission');
-    assert.equal(captured.appendBody.values[0][10], '0', 'absent pets normalises to "0" in Column K');
-  });
-});
-
-// ── Server-side party-limit enforcement (parity with the client stepper) ─────
-// A hand-crafted POST bypasses the browser gate; the Worker must still reject
-// out-of-policy party sizes, not silently write them to the ops sheet.
-
-test('POST /submit with adults+children > 4 is rejected (400)', async () => {
-  const res = await worker.fetch(submitReq(submitBody({ adults: '2', children: '3' })), submitEnv, {});
-  assert.equal(res.status, 400, 'adults+children=5 must fail the combined cap');
-});
-
-test('POST /submit with adults+children == 4 is accepted', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ adults: '3', children: '1' })), submitEnv, {});
-    assert.equal(res.status, 200, 'adults+children=4 is at the cap and must pass');
-    const row = captured.appendBody.values[0];
-    assert.equal(row[7], '3', 'adults in Column H');
-    assert.equal(row[8], '1', 'children in Column I');
-  });
-});
-
-test('POST /submit with infants > 2 is rejected (400)', async () => {
-  const res = await worker.fetch(submitReq(submitBody({ infants: '3' })), submitEnv, {});
-  assert.equal(res.status, 400, 'infants must be capped at 2 server-side');
-});
-
-test('POST /submit with infants == 2 is accepted', async () => {
-  await withCapturedAppend(async (captured) => {
-    const res = await worker.fetch(submitReq(submitBody({ infants: '2' })), submitEnv, {});
-    assert.equal(res.status, 200, 'infants=2 is at the cap and must pass');
-    assert.equal(captured.appendBody.values[0][9], '2', 'infants in Column J');
+test('dates with no price (off-season night) → saved with a blank price', async () => {
+  // 29 Jun – 2 Jul 2099: 1 Jul has no band in the mocked Prices & Targets.
+  await withSheets({}, async (cap) => {
+    assert.equal((await submit(submitBody({ checkin: '2099-06-29', checkout: '2099-07-02', bungalow: '1' }))).status, 200);
+    assert.equal(cap.append.values[0][12], '');
   });
 });

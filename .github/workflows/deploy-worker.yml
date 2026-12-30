@@ -14,7 +14,7 @@ name: Deploy Worker to Cloudflare
 #     `wrangler deploy`.
 #
 # Cloudflare Worker secrets (TURNSTILE_SECRET, GSHEETS_SA_JSON,
-# GSHEETS_SHEET_ID, GSHEETS_ENQUIRES_TAB, IP_HASH_SALT) are set ONCE
+# IP_HASH_SALT) are set ONCE
 # via `wrangler secret put <NAME>` on the local machine and persist
 # across deploys — they live in Cloudflare's secret store, NOT in
 # GitHub Secrets. See worker/README.md for the list and process.

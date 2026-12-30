@@ -608,7 +608,7 @@ export function initCalendarSelection() {
   // client, so the pre-/price href carries no price and the post-/price href
   // carries the Worker's total. enquiry.js reads & validates ?checkin/?checkout
   // and the hidden bungalow/price fields; the Worker maps the bungalow number to
-  // a "Bungalow N" label and records the price in the sheet's Price column. No
+  // B1/B2/B3 and records its OWN price (Website enquiries, column M). No
   // villa param (owner's choice for the free-text message; bungalow + price
   // travel structured instead).
   const enquiryHref = (sel, price) => {

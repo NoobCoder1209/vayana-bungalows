@@ -2,8 +2,10 @@
 
 Cloudflare Worker that accepts submissions from the `/enquiries/` form on
 [vayana-bungalows](https://github.com/NoobCoder1209/vayana-bungalows),
-verifies a Cloudflare Turnstile captcha, and appends a row to the
-`Enquires` tab of the team's Google spreadsheet.
+verifies a Cloudflare Turnstile captcha, and writes a row to the
+`Website enquiries` tab of the 2027 Google spreadsheet (`DATA_SHEET_ID` ·
+`ENQUIRIES_TAB`; columns A–N only — see the parent README). It also
+serves `/offers` and `/price` from the same spreadsheet.
 
 This Worker is the server-side half of issue
 [#15](https://github.com/NoobCoder1209/vayana-bungalows/issues/15). The
@@ -77,13 +79,15 @@ Set ONCE per environment via `wrangler secret put` (never committed):
 ```bash
 wrangler secret put TURNSTILE_SECRET
 wrangler secret put GSHEETS_SA_JSON
-wrangler secret put GSHEETS_SHEET_ID
-wrangler secret put GSHEETS_ENQUIRES_TAB
 wrangler secret put IP_HASH_SALT
 ```
 
-Non-secret values (`ALLOWED_ORIGINS`, `SITE_BASE`) live in `[vars]` in
+Non-secret values (`ALLOWED_ORIGINS`, `SITE_BASE`, `DATA_SHEET_ID`,
+`PRICES_TAB`, `OFFERS_TAB`, `ENQUIRIES_TAB`) live in `[vars]` in
 `wrangler.toml` so they're version-controlled.
+
+The old `GSHEETS_SHEET_ID` / `GSHEETS_ENQUIRES_TAB` secrets (the 2026 file) are
+no longer read; remove them with `wrangler secret delete <NAME>`.
 
 ### Pre-commit credential scan
 
@@ -101,10 +105,8 @@ filename or string appears in the staged diff. Bypass with
 
 ### Salt rotation
 
-`IP_HASH_SALT` is the privacy-bearing secret — rotating it makes
-historical `source_ip_hash` values uncorrelatable with any future
-submission. The privacy policy at `/privacy/` describes this property.
-Rotation is a manual ops task today; run:
+`IP_HASH_SALT` salts the in-memory IP hash used for rate limiting (the hash is
+no longer written to the sheet). Rotating it is optional; to do it, run:
 
 ```bash
 openssl rand -hex 32 | npx wrangler secret put IP_HASH_SALT

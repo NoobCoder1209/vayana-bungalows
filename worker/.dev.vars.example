@@ -9,23 +9,18 @@ TURNSTILE_SECRET="0x0000000000000000000000000000000000000000"
 
 # Google service-account JSON — single-line, ESCAPED (literal \n in private_key).
 # Same shape as scripts/fetch-bookings.mjs's GOOGLE_SHEETS_KEY, but a DIFFERENT
-# service account: this one has Editor on the spreadsheet (writes only the
-# Enquires tab in practice).
+# service account: this one has Editor on the 2027 spreadsheet (it appends
+# enquiries to the Website enquiries tab).
 GSHEETS_SA_JSON='{"type":"service_account","project_id":"...","private_key":"-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n","client_email":"...@....iam.gserviceaccount.com"}'
-
-# Spreadsheet the ENQUIRIES are written to (the 2026 file, until enquiries move).
-GSHEETS_SHEET_ID="1d_NAxImy1UbRx70os2sXxWRweduqWevQPR0v6fG7Ew8"
-
-# Tab name within that spreadsheet — the one with the header row already in place.
-GSHEETS_ENQUIRES_TAB="Enquires"
 
 # The 2027 spreadsheet read by /offers and /price: Prices & Targets B3:D52 and
 # Website offers A2:N52. Non-secret — also in wrangler.toml [vars].
 DATA_SHEET_ID="1-w6dUIX_AaHVNjJWDIJqUolmJCirmzfc5I9g6y6_GuU"
 PRICES_TAB="Prices & Targets"
 OFFERS_TAB="Website offers"
+ENQUIRIES_TAB="Website enquiries"
 
 # 32-byte (64 hex chars) random salt for hashing source IPs. Rotate this to
-# render previously stored hashes uncorrelatable. Generate with:
+# change the in-memory rate-limit hashes (nothing is stored). Generate with:
 #   openssl rand -hex 32
 IP_HASH_SALT="0000000000000000000000000000000000000000000000000000000000000000"
